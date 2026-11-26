@@ -1,0 +1,6 @@
+{
+  "name": "Simonmurd Blogger SEO & Mobile Theme Optimizer",
+  "description": "Generator dan visualizer tema Blogger modern, responsif, dan optimal SEO untuk simonmurd.com dengan navigasi mobile dan Kurikulum Merdeka TJKT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
