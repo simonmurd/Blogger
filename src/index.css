@@ -52,3 +52,36 @@
     animation: none !important;
   }
 }
+
+.sm-svg-preview-dark {
+  background: linear-gradient(135deg, #0b1326 0%, #0f1a33 52%, #0a1020 100%);
+  border-color: rgba(30, 41, 59, 0.95);
+  --cov-card: #070b14;
+  --cov-text: #f8fafc;
+  --cov-muted: #94a3b8;
+  --cov-grid: rgba(148, 163, 184, 0.24);
+  --cov-blue: #38bdf8;
+  --cov-cyan: #22d3ee;
+  --cov-emerald: #34d399;
+  --cov-amber: #fbbf24;
+  --cov-rose: #fb7185;
+  --cov-violet: #a78bfa;
+  --cov-teal: #2dd4bf;
+}
+
+.sm-svg-preview-light {
+  background: linear-gradient(135deg, #f1f5f9 0%, #eff6ff 52%, #e0f2fe 100%);
+  border-color: rgba(203, 213, 225, 0.95);
+  --cov-card: #ffffff;
+  --cov-text: #0f172a;
+  --cov-muted: #475569;
+  --cov-grid: rgba(37, 99, 235, 0.22);
+  --cov-blue: #2563eb;
+  --cov-cyan: #0284c7;
+  --cov-emerald: #059669;
+  --cov-amber: #d97706;
+  --cov-rose: #e11d48;
+  --cov-violet: #7c3aed;
+  --cov-teal: #0d9488;
+}
+

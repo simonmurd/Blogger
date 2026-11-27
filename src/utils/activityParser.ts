@@ -60,6 +60,14 @@ export function classifyActivityLink(url: string, contextLabel = ''): ActivityLi
     };
   }
 
+  if (lowerCtx.includes('cbt') || lowerUrl.includes('cbt') || lowerCtx.includes('ujian') || lowerUrl.includes('ujian')) {
+    return {
+      label: 'Kerjakan CBT',
+      url,
+      kind: 'essay',
+    };
+  }
+
   const modulMatch = url.match(/modul[_-]?(\d+)/i);
   if (modulMatch) {
     return {
@@ -197,7 +205,7 @@ export function parseRawKegiatanHtml(headingText: string, rawHtmlChunk: string):
       }
       return ` [[LINK|${href}]] `;
     })
-    .replace(/<(?:br\s*\/?|\/div|\/p|\/h[1-6]|\/li)>/gi, '\n')
+    .replace(/<(?:br\s*\/?|div\b[^>]*|p\b[^>]*|h[1-6]\b[^>]*|li\b[^>]*|\/div|\/p|\/h[1-6]|\/li)>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -252,9 +260,10 @@ export function parseRawKegiatanHtml(headingText: string, rawHtmlChunk: string):
     const cleanedText = cleanActivityLine(lineWithoutLinks);
     if (!cleanedText) continue;
     if (
-      /^(?:Materi|Materi Pembahasan|Link(?:\s+(?:kumpulkan|pengumpulan|LKPD|Tugas|Essay))?|Kerjakan Essay|Hasil Praktik)$/i.test(
+      /^(?:Materi|Materi Pembahasan|Link(?:\s+(?:kumpulkan|pengumpulan|LKPD|Tugas|Essay|CBT))?|Kerjakan Essay|Kerjakan CBT|Hasil Praktik)$/i.test(
         cleanedText
       ) ||
+      /^👉\s*Buka\s+CBT\b/i.test(cleanedText) ||
       /^Kirim hasil screenshot ke link Google Form(?: yang disediakan)?\.?$/i.test(cleanedText)
     ) {
       continue;
@@ -285,7 +294,7 @@ export function parseRawKegiatanHtml(headingText: string, rawHtmlChunk: string):
       bullets.push(cleanedText);
       continue;
     }
-    if (!moduleTitle && cleanedText.length <= 72) {
+    if (!moduleTitle && cleanedText.length <= 90) {
       moduleTitle = cleanedText;
     } else {
       notes.push(cleanedText);

@@ -173,4 +173,25 @@ test('parseRawKegiatanHtml handles DDPK Kegiatan 1 split Bagian heading and glue
   );
 });
 
+test('parseRawKegiatanHtml handles Kegiatan 22 Asesmen Sumatif CBT snippet cleanly', () => {
+  const html22 = `
+    <div><b><span>Asesmen Sumatif Akhir Tujuan Pembelajaran&nbsp;</span></b><br />
+    Hari ini kita akan melaksanakan Asesmen Sumatif Akhir Tujuan Pembelajaran (SATP).<br />
+    Silakan akses ruang ujian CBT melalui tautan berikut:<br />
+    👉 Buka CBT Sumatif Koding &amp; Kecerdasan Artificial<br />
+    Kerjakan CBT :&nbsp;<a href="https://www.simonmurd.com/2026/07/cbt-koding-dan-kecerdasan-artificial-21.html">https://www.simonmurd.com/2026/07/cbt-koding-dan-kecerdasan-artificial-21.html</a><br />
+    Catatan sebelum mulai:<div>Pastikan koneksi internet stabil.<br />Selamat mengerjakan, semoga sukses!</div></div>
+  `;
+  const parsed = parseRawKegiatanHtml('Kegiatan 22 - 26 November 2026', html22);
+  assert.ok(parsed);
+  assert.equal(parsed.number, 22);
+  assert.equal(parsed.date, '26 November 2026');
+  assert.equal(parsed.moduleTitle, 'Asesmen Sumatif Akhir Tujuan Pembelajaran');
+  assert.equal(parsed.links.length, 1);
+  assert.equal(parsed.links[0].label, 'Kerjakan CBT');
+  assert.equal(parsed.links[0].kind, 'essay');
+  assert.ok(!parsed.notes.some((n) => n.includes('Buka CBT Sumatif')));
+});
+
+
 

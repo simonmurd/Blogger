@@ -156,6 +156,7 @@ export const BLOGGER_FULL_XML = `<?xml version="1.0" encoding="UTF-8" ?>
   --text-subtle: #94a3b8;
   --cov-bg-grad: linear-gradient(135deg, #f1f5f9 0%, #eff6ff 52%, #e0f2fe 100%);
   --cov-card: #ffffff;
+  --cov-text: #0f172a;
   --cov-muted: #475569;
   --cov-grid: rgba(37, 99, 235, 0.22);
   --cov-blue: #2563eb;
@@ -196,6 +197,7 @@ export const BLOGGER_FULL_XML = `<?xml version="1.0" encoding="UTF-8" ?>
   --text-subtle: #64748b;
   --cov-bg-grad: linear-gradient(135deg, #0b1326 0%, #0f1a33 52%, #0a1020 100%);
   --cov-card: #070b14;
+  --cov-text: #f8fafc;
   --cov-muted: #94a3b8;
   --cov-grid: rgba(148, 163, 184, 0.24);
   --cov-blue: #38bdf8;
@@ -223,6 +225,7 @@ export const BLOGGER_FULL_XML = `<?xml version="1.0" encoding="UTF-8" ?>
 html {
   scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;
+  max-width: 100%;
 }
 
 body {
@@ -239,6 +242,8 @@ body {
   line-height: 1.65;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  max-width: 100%;
+  overflow-x: clip;
   padding-bottom: 72px;
   transition: background-color 0.25s ease, color 0.25s ease;
 }
@@ -643,8 +648,10 @@ img {
    ========================================================================== */
 #wrapper {
   max-width: 1240px;
+  width: 100%;
   margin: 26px auto;
   padding: 0 20px;
+  overflow-x: clip;
 }
 
 #content-wrapper {
@@ -652,6 +659,14 @@ img {
   grid-template-columns: minmax(0, 1fr) 330px;
   gap: 28px;
   align-items: start;
+  min-width: 0;
+}
+
+#main-wrapper,
+.posts-feed-grid,
+.post-body {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Full-Width Focus Reading Mode (Article & Static Pages) */
@@ -728,10 +743,49 @@ img {
   margin-bottom: 22px;
 }
 
+.post-cover-visual.is-article-hero.has-ai-svg {
+  height: auto;
+  min-height: 176px;
+  max-height: 360px;
+  padding: 12px;
+}
+
 .post-cover-visual svg {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+.post-cover-visual.is-article-hero.has-ai-svg svg {
+  height: auto;
+  max-height: 334px;
+}
+
+.sm-ai-diagram {
+  margin: 22px 0;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border-color);
+  background: var(--cov-bg-grad);
+  overflow: hidden;
+  transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+.sm-ai-diagram svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.sm-ai-caption {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  text-align: center;
+  font-weight: 500;
 }
 
 .sm-replaced-legacy-hero,
@@ -1952,6 +2006,17 @@ pre {
     height: 136px;
     margin-bottom: 16px;
   }
+  .post-cover-visual.is-article-hero.has-ai-svg {
+    height: auto;
+    min-height: 136px;
+    max-height: 260px;
+    padding: 8px;
+  }
+  .sm-ai-diagram {
+    margin: 16px 0;
+    padding: 10px;
+    border-radius: 12px;
+  }
   .post-title {
     font-size: 18.5px;
   }
@@ -1965,55 +2030,6 @@ pre {
   .mobile-nav-toggle {
     width: 38px;
     height: 38px;
-  }
-  .gs-header, .gs-toolbar, .gs-footer {
-    padding: 11px 12px;
-  }
-  .gs-tabs {
-    width: 100%;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .gs-tab-btn {
-    text-align: center;
-    padding: 7px 6px;
-    font-size: 11.5px;
-  }
-  .gs-toolbar {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .gs-controls {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 7px;
-  }
-  .gs-search-wrap {
-    grid-column: 1 / -1;
-    width: 100%;
-  }
-  .gs-search {
-    width: 100%;
-  }
-  .gs-toggle-btn, .gs-link-btn {
-    justify-content: center;
-    padding: 7px 8px;
-  }
-  .gs-table-wrap {
-    max-height: 340px;
-  }
-  .gs-table .gs-col-no {
-    width: 32px;
-    min-width: 32px;
-    font-size: 10.5px;
-    padding-left: 4px;
-    padding-right: 4px;
-  }
-  .gs-table .gs-col-name {
-    left: 32px;
-    min-width: 118px;
-    max-width: 138px;
-    font-size: 11px;
   }
   .sm-breadcrumb {
     font-size: 11px;
@@ -2091,6 +2107,7 @@ pre {
 
 .gs-deck {
   margin: 20px 0 24px;
+  scroll-margin-top: 76px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-color);
   background: var(--bg-card-solid);
@@ -2281,9 +2298,10 @@ pre {
 
 .gs-table-wrap {
   position: relative;
-  max-height: 460px;
+  max-height: clamp(460px, 64vh, 700px);
   overflow: auto;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   background: var(--bg-card-solid);
 }
 
@@ -2306,14 +2324,14 @@ pre {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  padding: 9px 9px;
+  padding: 9px 7px;
   border-bottom: 1px solid var(--border-color);
   text-align: center;
   white-space: nowrap;
 }
 
 .gs-table tbody td {
-  padding: 8px 9px;
+  padding: 8px 7px;
   border-bottom: 1px solid var(--border-color);
   text-align: center;
   color: var(--text-main);
@@ -2321,16 +2339,26 @@ pre {
   background: var(--bg-card-solid);
 }
 
+.gs-table tbody tr.gs-row-clickable {
+  cursor: pointer;
+}
+
 .gs-table tbody tr:hover td {
   background: var(--bg-card-alt);
+}
+
+.gs-table tbody tr.gs-row-clickable:active td {
+  background: rgba(37, 99, 235, 0.08);
 }
 
 .gs-table .gs-col-no {
   position: sticky;
   left: 0;
   z-index: 2;
-  width: 42px;
-  min-width: 42px;
+  width: 36px;
+  min-width: 36px;
+  padding-left: 6px;
+  padding-right: 6px;
   color: var(--text-muted);
   font-family: 'Fira Code', monospace;
   font-size: 11px;
@@ -2338,10 +2366,12 @@ pre {
 
 .gs-table .gs-col-name {
   position: sticky;
-  left: 42px;
+  left: 36px;
   z-index: 2;
-  min-width: 175px;
-  max-width: 225px;
+  min-width: 155px;
+  max-width: 210px;
+  padding-left: 8px;
+  padding-right: 10px;
   text-align: left !important;
   font-weight: 600;
   color: var(--text-main);
@@ -2362,7 +2392,30 @@ pre {
 }
 
 .gs-table td.gs-col-sum {
-  background: rgba(37, 99, 235, 0.03);
+  background-color: var(--bg-card-solid);
+  background-image: linear-gradient(rgba(37, 99, 235, 0.045), rgba(37, 99, 235, 0.045));
+}
+
+@media (min-width: 641px) {
+  .gs-table thead th:last-child.gs-col-sum,
+  .gs-table tbody td:last-child.gs-col-sum {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    border-left: 1px solid var(--border-color);
+    box-shadow: -6px 0 12px rgba(2, 6, 23, 0.08);
+  }
+  :root[data-theme='dark'] .gs-table thead th:last-child.gs-col-sum,
+  :root[data-theme='dark'] .gs-table tbody td:last-child.gs-col-sum {
+    box-shadow: -8px 0 16px rgba(0, 0, 0, 0.35);
+  }
+  .gs-table thead th:last-child.gs-col-sum {
+    z-index: 4;
+    background: var(--bg-card-alt);
+  }
+  .gs-table tbody tr:hover td:last-child.gs-col-sum {
+    background-color: var(--bg-card-alt);
+  }
 }
 
 .gs-chip {
@@ -2437,11 +2490,356 @@ pre {
   color: var(--text-muted);
 }
 
+.gs-footer-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gs-jump-btn {
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-solid);
+  color: var(--accent-blue);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 6px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.gs-jump-btn:hover {
+  border-color: var(--accent-blue);
+}
+
 .gs-iframe-fallback {
   width: 100%;
   min-height: 480px;
   border: 0;
   display: block;
+}
+
+/* Student Detail Bottom-Sheet / Modal */
+.gs-detail-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.gs-detail-backdrop.is-open {
+  display: flex;
+}
+
+.gs-detail-card {
+  width: 100%;
+  max-width: 680px;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-solid);
+  color: var(--text-main);
+  box-shadow: 0 24px 54px rgba(2, 6, 23, 0.45);
+  overflow: hidden;
+  text-align: left;
+}
+
+.gs-detail-head {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-card-alt);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.gs-detail-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.gs-detail-no {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(37, 99, 235, 0.14);
+  border: 1px solid rgba(37, 99, 235, 0.3);
+  color: var(--accent-blue);
+  font-family: 'Fira Code', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.gs-detail-name {
+  font-family: 'Outfit', sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gs-detail-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.gs-detail-close {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-solid);
+  color: var(--text-main);
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.gs-detail-close:hover {
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+}
+
+.gs-detail-body {
+  padding: 14px 16px 18px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.gs-detail-sec-label {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin: 0 0 8px;
+}
+
+.gs-detail-sum-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.gs-detail-sum-box {
+  padding: 10px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  background: rgba(37, 99, 235, 0.06);
+  text-align: center;
+}
+
+.gs-detail-sum-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+.gs-detail-sum-val {
+  font-family: 'Fira Code', monospace;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--accent-blue);
+}
+
+.gs-detail-items-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+  gap: 8px;
+}
+
+.gs-detail-item {
+  padding: 8px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-alt);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.gs-detail-item-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 12-inch Tablet Ergonomic Tuning (641px - 1200px, portrait & landscape) */
+@media (min-width: 641px) and (max-width: 1200px) {
+  .gs-header {
+    padding: 13px 16px;
+  }
+  .gs-tab-btn {
+    min-height: 38px;
+    padding: 7px 14px;
+    font-size: 12.5px;
+  }
+  .gs-toolbar {
+    padding: 11px 16px;
+    gap: 10px 14px;
+  }
+  .gs-search {
+    min-height: 38px;
+    width: 210px;
+    font-size: 12.5px;
+  }
+  .gs-toggle-btn, .gs-link-btn {
+    min-height: 38px;
+    padding: 7px 13px;
+    font-size: 12px;
+  }
+  .gs-table-wrap {
+    max-height: clamp(460px, 64vh, 740px);
+  }
+  .gs-table .gs-col-name {
+    min-width: 148px;
+    max-width: 185px;
+  }
+  .gs-table tbody td {
+    padding: 9px 7px;
+  }
+}
+
+/* Ponsel / Mobile Ergonomic Tuning (<= 640px) - Placed AFTER base rules */
+@media (max-width: 640px) {
+  .gs-deck {
+    margin: 14px 0 18px;
+    border-radius: var(--radius-md);
+  }
+  .gs-header {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .gs-icon-box {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+  }
+  .gs-title {
+    font-size: 13px;
+  }
+  .gs-subtitle {
+    font-size: 10.5px;
+  }
+  .gs-tabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .gs-tab-btn {
+    min-height: 36px;
+    text-align: center;
+    padding: 6px;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .gs-toolbar {
+    padding: 9px 12px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .gs-kpis {
+    gap: 6px 12px;
+    font-size: 11px;
+    justify-content: space-between;
+  }
+  .gs-controls {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+  }
+  .gs-search-wrap {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+  .gs-search {
+    width: 100%;
+    min-height: 36px;
+    font-size: 12px;
+  }
+  .gs-toggle-btn, .gs-link-btn {
+    min-height: 36px;
+    justify-content: center;
+    padding: 6px 8px;
+    font-size: 11.5px;
+  }
+  .gs-table-wrap {
+    min-height: 300px;
+    max-height: 58vh;
+  }
+  .gs-table thead th:not(.gs-col-no):not(.gs-col-name),
+  .gs-table tbody td:not(.gs-col-no):not(.gs-col-name) {
+    padding: 7px 5px;
+    min-width: 30px;
+  }
+  .gs-table .gs-col-no {
+    width: 28px;
+    min-width: 28px;
+    max-width: 28px;
+    font-size: 10px;
+    padding: 7px 3px;
+  }
+  .gs-table .gs-col-name {
+    left: 28px;
+    min-width: 110px;
+    max-width: 124px;
+    font-size: 11px;
+    padding: 7px 6px;
+  }
+  .gs-footer {
+    padding: 8px 12px;
+    font-size: 10.5px;
+    gap: 5px;
+  }
+  .gs-detail-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .gs-detail-card {
+    max-width: 100%;
+    max-height: 85vh;
+    border-radius: 18px 18px 0 0;
+    border-bottom: none;
+  }
+  .gs-detail-items-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
 }
 
 /* ========================================================
@@ -2455,6 +2853,30 @@ pre {
   color: var(--text-main) !important;
 }
 
+.google-auto-placed,
+.google-aiuf,
+ins.adsbygoogle,
+ins.adsbygoogle iframe {
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+.google-auto-placed {
+  overflow: hidden !important;
+}
+
+.post > div > .google-auto-placed,
+.post-meta-top + .google-auto-placed,
+.post-cover-visual + .google-auto-placed,
+.sm-article-toc + .google-auto-placed,
+.google-auto-placed:has(.google-aiuf),
+.google-aiuf,
+.goog-rentry,
+.google-anno-sc,
+.post-body .google-anno-sc[class],
+.act-deck .google-anno-sc[class],
+.google-anno-t svg,
+.google-anno-i,
 .act-deck ins,
 .act-deck .google-auto-placed,
 .act-deck .google-anno-skip,
@@ -2471,10 +2893,27 @@ pre {
 .sm-article-tools ins,
 #sm-cmd-search-modal ins {
   display: none !important;
+  visibility: hidden !important;
+  width: 0 !important;
+  height: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+
+.post-body a.google-anno {
+  color: inherit !important;
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  text-decoration: none !important;
+  font-weight: inherit !important;
+  pointer-events: none !important;
 }
 
 .act-deck {
   margin: 22px 0 26px;
+  scroll-margin-top: 76px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-color);
   background: var(--bg-card-solid);
@@ -3049,7 +3488,8 @@ pre {
     background: #ffffff !important;
   }
   .act-card,
-  .act-card-body {
+  .act-card-body,
+  .sm-ai-diagram {
     display: block !important;
     break-inside: avoid;
     border-color: #cbd5e1 !important;
@@ -4392,12 +4832,185 @@ pre {
 
         container.appendChild(tWrap);
 
-        // 4. Footer Legend
+        // 4. Footer Legend + Quick Scroll Buttons
         var ftr = document.createElement('div');
         ftr.className = 'gs-footer';
-        ftr.innerHTML = '<span>Geser horizontal untuk kolom lengkap \\u00b7 Kolom Nama otomatis terkunci</span>' +
-          '<span>Keterangan: <strong style="color:#059669">\\u2713 / H</strong> Hadir &nbsp; <strong style="color:#d97706">S</strong> Sakit &nbsp; <strong style="color:#0284c7">I</strong> Izin &nbsp; <strong style="color:#e11d48">A</strong> Alpha</span>';
+
+        var ftrHint = document.createElement('span');
+        ftrHint.className = 'gs-footer-hint';
+        var hintTxt = document.createElement('span');
+        hintTxt.textContent = 'Ketuk baris siswa untuk rincian lengkap \\u00b7 Geser tabel untuk kolom lain';
+        ftrHint.appendChild(hintTxt);
+
+        var btnJumpEnd = document.createElement('button');
+        btnJumpEnd.type = 'button';
+        btnJumpEnd.className = 'gs-jump-btn';
+        btnJumpEnd.textContent = 'Ke Kolom Akhir \\u2192';
+        btnJumpEnd.addEventListener('click', function() {
+          if (tWrap.scrollLeft + tWrap.clientWidth >= tWrap.scrollWidth - 8) {
+            tWrap.scrollTo({ left: 0, behavior: 'smooth' });
+            btnJumpEnd.textContent = 'Ke Kolom Akhir \\u2192';
+          } else {
+            tWrap.scrollTo({ left: tWrap.scrollWidth, behavior: 'smooth' });
+            btnJumpEnd.textContent = '\\u2190 Ke Awal';
+          }
+        });
+        ftrHint.appendChild(btnJumpEnd);
+
+        var ftrLegend = document.createElement('span');
+        ftrLegend.innerHTML = 'Keterangan: <strong style="color:#059669">\\u2713 / H</strong> Hadir &nbsp; <strong style="color:#d97706">S</strong> Sakit &nbsp; <strong style="color:#0284c7">I</strong> Izin &nbsp; <strong style="color:#e11d48">A</strong> Alpha';
+
+        ftr.appendChild(ftrHint);
+        ftr.appendChild(ftrLegend);
         container.appendChild(ftr);
+
+        function createDetailBadge(val, isSum) {
+          var t = String(val || '').trim();
+          var sp = document.createElement('span');
+          if (t === '\\u2713' || t === 'H') {
+            sp.className = 'gs-chip gs-chip-ok';
+            sp.textContent = t;
+          } else if (t === 'S') {
+            sp.className = 'gs-chip gs-chip-s';
+            sp.textContent = 'S';
+          } else if (t === 'I') {
+            sp.className = 'gs-chip gs-chip-i';
+            sp.textContent = 'I';
+          } else if (t === 'A') {
+            sp.className = 'gs-chip gs-chip-a';
+            sp.textContent = 'A';
+          } else if (t === '0' && !isSum) {
+            sp.className = 'gs-chip-zero';
+            sp.textContent = '0';
+          } else if (isSum) {
+            var num = parseFloat(t);
+            sp.className = (!isNaN(num) && num >= 75) ? 'gs-num-hi' : '';
+            sp.textContent = t || '\\u2013';
+          } else {
+            sp.textContent = t || '\\u2013';
+          }
+          return sp;
+        }
+
+        function openStudentDetailModal(row) {
+          var backdrop = document.getElementById('gs-student-detail-backdrop');
+          if (!backdrop) {
+            backdrop = document.createElement('div');
+            backdrop.id = 'gs-student-detail-backdrop';
+            backdrop.className = 'gs-detail-backdrop';
+            backdrop.setAttribute('role', 'dialog');
+            backdrop.setAttribute('aria-modal', 'true');
+            backdrop.addEventListener('click', function(e) {
+              if (e.target === backdrop) backdrop.classList.remove('is-open');
+            });
+            document.addEventListener('keydown', function(e) {
+              if ((e.key || '').toLowerCase() === 'escape' && backdrop.classList.contains('is-open')) {
+                backdrop.classList.remove('is-open');
+              }
+            });
+            document.body.appendChild(backdrop);
+          }
+
+          backdrop.innerHTML = '';
+          var card = document.createElement('div');
+          card.className = 'gs-detail-card';
+
+          var head = document.createElement('div');
+          head.className = 'gs-detail-head';
+
+          var ident = document.createElement('div');
+          ident.className = 'gs-detail-identity';
+          var noBox = document.createElement('div');
+          noBox.className = 'gs-detail-no';
+          noBox.textContent = row[0] || '#';
+
+          var nameWrap = document.createElement('div');
+          nameWrap.style.minWidth = '0';
+          var nameEl = document.createElement('div');
+          nameEl.className = 'gs-detail-name';
+          nameEl.textContent = row[1] || 'Siswa';
+          var subEl = document.createElement('div');
+          subEl.className = 'gs-detail-sub';
+          subEl.textContent = tab.label + ' \\u00b7 ' + tab.subtitle;
+          nameWrap.appendChild(nameEl);
+          nameWrap.appendChild(subEl);
+
+          ident.appendChild(noBox);
+          ident.appendChild(nameWrap);
+
+          var closeBtn = document.createElement('button');
+          closeBtn.type = 'button';
+          closeBtn.className = 'gs-detail-close';
+          closeBtn.setAttribute('aria-label', 'Tutup rincian siswa');
+          closeBtn.textContent = '\\u2715';
+          closeBtn.addEventListener('click', function() {
+            backdrop.classList.remove('is-open');
+          });
+
+          head.appendChild(ident);
+          head.appendChild(closeBtn);
+          card.appendChild(head);
+
+          var body = document.createElement('div');
+          body.className = 'gs-detail-body';
+
+          var sumCols = [];
+          var detailCols = [];
+          tab.headers.forEach(function(h, idx) {
+            if (idx < 2) return;
+            if (h.isSummary) sumCols.push({ header: h, idx: idx });
+            else detailCols.push({ header: h, idx: idx });
+          });
+
+          if (sumCols.length) {
+            var sumLbl = document.createElement('div');
+            sumLbl.className = 'gs-detail-sec-label';
+            sumLbl.textContent = 'Ringkasan Akhir';
+            body.appendChild(sumLbl);
+
+            var sumGrid = document.createElement('div');
+            sumGrid.className = 'gs-detail-sum-grid';
+            sumCols.forEach(function(sc) {
+              var box = document.createElement('div');
+              box.className = 'gs-detail-sum-box';
+              var lbl = document.createElement('div');
+              lbl.className = 'gs-detail-sum-lbl';
+              lbl.textContent = sc.header.label;
+              var val = document.createElement('div');
+              val.className = 'gs-detail-sum-val';
+              val.textContent = String(row[sc.idx] || '').trim() || '\\u2013';
+              box.appendChild(lbl);
+              box.appendChild(val);
+              sumGrid.appendChild(box);
+            });
+            body.appendChild(sumGrid);
+          }
+
+          if (detailCols.length) {
+            var detLbl = document.createElement('div');
+            detLbl.className = 'gs-detail-sec-label';
+            detLbl.textContent = 'Rincian Per Pertemuan / Tugas (' + detailCols.length + ' kolom)';
+            body.appendChild(detLbl);
+
+            var itemsGrid = document.createElement('div');
+            itemsGrid.className = 'gs-detail-items-grid';
+            detailCols.forEach(function(dc) {
+              var item = document.createElement('div');
+              item.className = 'gs-detail-item';
+              var lbl = document.createElement('div');
+              lbl.className = 'gs-detail-item-lbl';
+              lbl.textContent = dc.header.label;
+              item.appendChild(lbl);
+              item.appendChild(createDetailBadge(row[dc.idx], false));
+              itemsGrid.appendChild(item);
+            });
+            body.appendChild(itemsGrid);
+          }
+
+          card.appendChild(body);
+          backdrop.appendChild(card);
+          backdrop.classList.add('is-open');
+        }
 
         function updateTableBodyOnly() {
           var qNow = state.query.trim().toLowerCase();
@@ -4417,6 +5030,11 @@ pre {
 
           rowsNow.forEach(function(row) {
             var tr = document.createElement('tr');
+            tr.className = 'gs-row-clickable';
+            tr.title = 'Ketuk untuk melihat rincian lengkap ' + (row[1] || '');
+            tr.addEventListener('click', function() {
+              openStudentDetailModal(row);
+            });
             visibleCols.forEach(function(col) {
               if (col.idx === 0) {
                 var td0 = document.createElement('td');
@@ -4741,6 +5359,9 @@ pre {
         }
         if (post.querySelector('.post-cover-visual')) return;
 
+        var aiHeroWrap = postBody ? postBody.querySelector('.sm-ai-diagram[data-sm-role="hero"]') : null;
+        var aiHeroSvg = aiHeroWrap ? aiHeroWrap.querySelector('svg') : null;
+
         var cat = post.querySelector('.post-category-text');
         var labels = post.querySelector('.post-labels-list');
         var ttl = post.querySelector('.post-title');
@@ -4749,8 +5370,14 @@ pre {
         var bodyStr = postBody ? (postBody.textContent || '').slice(0, 900) : '';
 
         var cover = document.createElement('div');
-        cover.className = isFocus ? 'post-cover-visual is-article-hero' : 'post-cover-visual';
-        cover.innerHTML = buildTopicSvg(titleStr, bodyStr, labelStr);
+        if (isFocus && aiHeroWrap && aiHeroSvg) {
+          cover.className = 'post-cover-visual is-article-hero has-ai-svg';
+          cover.appendChild(aiHeroSvg.cloneNode(true));
+          aiHeroWrap.classList.add('sm-replaced-legacy-hero');
+        } else {
+          cover.className = isFocus ? 'post-cover-visual is-article-hero' : 'post-cover-visual';
+          cover.innerHTML = buildTopicSvg(titleStr, bodyStr, labelStr);
+        }
 
         if (isFocus && postBody && postBody.parentNode) {
           postBody.parentNode.insertBefore(cover, postBody);
@@ -4795,11 +5422,11 @@ pre {
         var blocks = body.querySelectorAll('p, div');
         blocks.forEach(function(el) {
           if (!el || !el.classList) return;
-          if (el.classList.contains('sm-replaced-legacy-hero') || el.classList.contains('sm-empty-spacer') || el.classList.contains('post-cover-visual')) return;
-          if (el.closest && el.closest('.gs-deck, .act-deck, .code-frame, .gs-post-table-wrap, .google-anno-skip, .google-auto-placed, ins, pre, table, blockquote, form')) return;
+          if (el.classList.contains('sm-replaced-legacy-hero') || el.classList.contains('sm-empty-spacer') || el.classList.contains('post-cover-visual') || el.classList.contains('sm-ai-diagram') || el.classList.contains('sm-ai-caption')) return;
+          if (el.closest && el.closest('.gs-deck, .act-deck, .code-frame, .gs-post-table-wrap, .sm-ai-diagram, .google-anno-skip, .google-auto-placed, ins, pre, table, blockquote, form')) return;
 
           // Lewati wrapper luar yang masih memuat sub-blok paragraf/tabel/deck
-          if (el.querySelector('p, div:not(.google-anno-skip):not(.separator), table, ul, ol, pre, blockquote, iframe, .act-deck, .gs-deck, .code-frame, .gs-post-table-wrap')) {
+          if (el.querySelector('p, div:not(.google-anno-skip):not(.separator), table, ul, ol, pre, blockquote, iframe, .act-deck, .gs-deck, .code-frame, .gs-post-table-wrap, .sm-ai-diagram')) {
             return;
           }
 
@@ -4935,6 +5562,9 @@ pre {
       if (c.indexOf('essay') !== -1 || u.indexOf('essay') !== -1) {
         return { label: '\\u270D\\uFE0F Kerjakan Essay', url: url, cls: 'act-btn act-btn-essay', kind: 'essay' };
       }
+      if (c.indexOf('cbt') !== -1 || u.indexOf('cbt') !== -1 || c.indexOf('ujian') !== -1 || u.indexOf('ujian') !== -1) {
+        return { label: '\\uD83D\\uDCDD Kerjakan CBT', url: url, cls: 'act-btn act-btn-essay', kind: 'essay' };
+      }
       var mm = url.match(/modul[_-]?(\\d+)/i);
       if (mm) {
         return { label: '\\uD83D\\uDCBB Buka Modul ' + mm[1], url: url, cls: 'act-btn act-btn-module', kind: 'module' };
@@ -4959,7 +5589,8 @@ pre {
         var txt = (el.textContent || '').replace(/\\u00A0/g, ' ').replace(/\\u200B/g, '').replace(/\\s+/g, ' ').trim();
         var isBareKeg = /^Kegiatan$/i.test(txt);
         var isNumKeg = /^Kegiatan\\s+\\d+$/i.test(txt);
-        if (!isBareKeg && !isNumKeg) return;
+        var isNumDashKeg = /^Kegiatan\\s+\\d+\\s*[-\\u2013\\u2014]$/i.test(txt);
+        if (!isBareKeg && !isNumKeg && !isNumDashKeg) return;
 
         var host = el;
         while (
@@ -5003,6 +5634,17 @@ pre {
           } else {
             var innerSibSpan = sib.querySelector('span') || sib;
             innerSibSpan.textContent = txt + ' ' + sibTxt;
+            if (host.parentNode) host.parentNode.removeChild(host);
+          }
+        } else if (isNumDashKeg && sibTxt && sibTxt.length <= 45 && !/^Kegiatan\\b/i.test(sibTxt)) {
+          var cleanDashPrefix = txt.replace(/\\s*[-\\u2013\\u2014]$/, ' -');
+          if (sib.nodeType === 3) {
+            var targetDashSpan = host.querySelector('span') || host;
+            targetDashSpan.textContent = cleanDashPrefix + ' ' + sibTxt;
+            if (sib.parentNode) sib.parentNode.removeChild(sib);
+          } else {
+            var innerDashSpan = sib.querySelector('span') || sib;
+            innerDashSpan.textContent = cleanDashPrefix + ' ' + sibTxt;
             if (host.parentNode) host.parentNode.removeChild(host);
           }
         }
@@ -5054,6 +5696,9 @@ pre {
         if (br.parentNode) br.parentNode.replaceChild(document.createTextNode('\\n'), br);
       });
       frag.querySelectorAll('div, p, h1, h2, h3, h4, li').forEach(function(blk) {
+        if (blk.firstChild) {
+          blk.insertBefore(document.createTextNode('\\n'), blk.firstChild);
+        }
         blk.appendChild(document.createTextNode('\\n'));
       });
 
@@ -5109,7 +5754,8 @@ pre {
 
         if (!cleaned) continue;
         if (
-          /^(?:Materi|Materi Pembahasan|Link(?:\\s+(?:kumpulkan|pengumpulan|LKPD|Tugas|Essay))?|Kerjakan Essay|Hasil Praktik)$/i.test(cleaned) ||
+          /^(?:Materi|Materi Pembahasan|Link(?:\\s+(?:kumpulkan|pengumpulan|LKPD|Tugas|Essay|CBT))?|Kerjakan Essay|Kerjakan CBT|Hasil Praktik)$/i.test(cleaned) ||
+          /^\\uD83D\\uDC49\\s*Buka\\s+CBT\\b/i.test(cleaned) ||
           /^Kirim hasil screenshot ke link Google Form(?:\\s+yang disediakan)?\\.?$/i.test(cleaned)
         ) continue;
 
@@ -5138,7 +5784,7 @@ pre {
           item.bullets.push(cleaned);
           continue;
         }
-        if (!item.moduleTitle && cleaned.length <= 75) {
+        if (!item.moduleTitle && cleaned.length <= 90) {
           item.moduleTitle = cleaned;
         } else {
           item.notes.push(cleaned);
@@ -5802,6 +6448,23 @@ pre {
     upgradeFeedBentoCards();
     formatArticleProse();
     enhanceArticleExperience();
+
+    // Remove stray inline AdSense auto-annotation chips inside article prose/cards without touching real ad slots
+    (function suppressInlineAnnoChips() {
+      function cleanChips(root) {
+        if (!root || !root.querySelectorAll) return;
+        root.querySelectorAll('.google-anno-sc').forEach(function(chip) {
+          chip.style.setProperty('display', 'none', 'important');
+        });
+      }
+      document.querySelectorAll('.post-body').forEach(function(pb) {
+        cleanChips(pb);
+        if (typeof MutationObserver !== 'undefined') {
+          var obs = new MutationObserver(function() { cleanChips(pb); });
+          obs.observe(pb, { childList: true, subtree: true });
+        }
+      });
+    })();
 
     // Reading Progress Indicator
     window.addEventListener('scroll', function() {

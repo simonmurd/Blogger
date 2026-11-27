@@ -6,6 +6,7 @@ import { BloggerGuideModal } from './components/BloggerGuideModal';
 import { BLOGGER_FULL_XML } from './data/bloggerTemplate';
 import { FuturisticLogoS } from './components/FuturisticEmblems';
 import { TkjCoverGallery } from './components/TkjCoverGallery';
+import { AiSvgGenerator } from './components/AiSvgGenerator';
 import { TKJ_COVER_COMBINATIONS } from './data/tkjCoverCombinations';
 import {
   Smartphone,
@@ -19,16 +20,14 @@ import {
   Eye,
   HelpCircle,
   Sparkles,
-  ShieldCheck,
   Check,
   Copy,
-  ExternalLink,
-  Layers,
-  LayoutGrid
+  LayoutGrid,
+  Wand2
 } from 'lucide-react';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'preview' | 'covers' | 'code' | 'audit'>('preview');
+  const [activeTab, setActiveTab] = useState<'preview' | 'covers' | 'svg-ai' | 'code' | 'audit'>('preview');
   const [deviceMode, setDeviceMode] = useState<'mobile' | 'tablet' | 'desktop'>('desktop');
   const [darkModePreview, setDarkModePreview] = useState<boolean>(true);
   const [isGuideOpen, setIsGuideOpen] = useState<boolean>(false);
@@ -78,10 +77,10 @@ export default function App() {
           </div>
 
           {/* Main Workspace Navigation Tabs */}
-          <div className="flex items-center gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
             <button
               onClick={() => setActiveTab('preview')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                 activeTab === 'preview'
                   ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
                   : 'text-slate-400 hover:text-white hover:bg-slate-900'
@@ -92,7 +91,7 @@ export default function App() {
             </button>
             <button
               onClick={() => setActiveTab('covers')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                 activeTab === 'covers'
                   ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
                   : 'text-slate-400 hover:text-white hover:bg-slate-900'
@@ -102,8 +101,19 @@ export default function App() {
               {TKJ_COVER_COMBINATIONS.length} Cover TKJ
             </button>
             <button
+              onClick={() => setActiveTab('svg-ai')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                activeTab === 'svg-ai'
+                  ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-900'
+              }`}
+            >
+              <Wand2 className="w-4 h-4 text-cyan-300" />
+              SVG AI Teori
+            </button>
+            <button
               onClick={() => setActiveTab('code')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                 activeTab === 'code'
                   ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
                   : 'text-slate-400 hover:text-white hover:bg-slate-900'
@@ -114,7 +124,7 @@ export default function App() {
             </button>
             <button
               onClick={() => setActiveTab('audit')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                 activeTab === 'audit'
                   ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
                   : 'text-slate-400 hover:text-white hover:bg-slate-900'
@@ -278,9 +288,14 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 2: 10 TKJ COVER COMBINATIONS GALLERY */}
+        {/* TAB 2: TKJ COVER COMBINATIONS GALLERY */}
         {activeTab === 'covers' && (
           <TkjCoverGallery />
+        )}
+
+        {/* TAB 3: AI SVG THEORY DIAGRAM GENERATOR */}
+        {activeTab === 'svg-ai' && (
+          <AiSvgGenerator />
         )}
 
         {/* TAB 3: CODE VIEWER */}
