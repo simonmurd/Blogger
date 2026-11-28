@@ -4,7 +4,11 @@ import {
   normalizeBloggerHtmlToPro,
   extractProtectedBlocks,
   restoreProtectedBlocks,
+  auditStudentArticleIssues,
+  fixIndonesianEducationalTypos,
 } from './bloggerHtmlProCleaner.ts';
+import { K3LH_BAB1_PRO_HTML, K3LH_BAB1_PRO_META } from '../data/k3lhBab1ProArticle.ts';
+import { auditTheorySvgQuality, sanitizeTheorySvg } from './svgSanitizer.ts';
 
 test('extractProtectedBlocks preserves nested sm-ai-diagram SVG and restores it intact', () => {
   const sampleDiagram =
@@ -99,4 +103,41 @@ test('normalizeBloggerHtmlToPro repairs Blogger-mangled nested SVGs, rescues tra
       '<circle cx="100" cy="100" r="30"></circle><rect x="10" y="10" width="50" height="20"></rect><text x="20" y="25">OK</text>'
     )
   );
+});
+
+test('fixIndonesianEducationalTypos and auditStudentArticleIssues handle student-spotted errors cleanly', () => {
+  const fixed = fixIndonesianEducationalTypos(
+    'Ruang khusus intelegen, Resiko tinggi bagi para pemakai jalan. Tidak lupa ingatan (gila).'
+  );
+  assert.ok(fixed.includes('intelijen'));
+  assert.ok(fixed.includes('Risiko'));
+  assert.ok(fixed.includes('pengguna area kerja'));
+  assert.ok(fixed.includes('gangguan kejiwaan'));
+
+  const flawedHtml = `
+    <h2>Prinsip K3LH</h2>
+    <p>Materi K3LH di ruang khusus intelegen memiliki resiko tinggi bagi para pemakai jalan.</p>
+    <ol><li>Simbol persegi panjang pada flowchart berfungsi untuk ....<ol type="a"><li>proses</li></ol></li></ol>
+  `;
+  const audit = auditStudentArticleIssues(flawedHtml, 'KJD - Prinsip K3LH (BAB 1)(Kelas X)');
+  assert.ok(audit.some((a) => a.category === 'quiz' && /flowchart/i.test(a.message)));
+  assert.ok(audit.some((a) => a.category === 'content' && /intelegen/i.test(a.message)));
+});
+
+test('K3LH_BAB1_PRO_HTML passes SVG sanitizer, zero SVG layout warnings, zero student audit issues, and keeps 10 data-answer keys after Pro normalization', () => {
+  const svgs = K3LH_BAB1_PRO_HTML.match(/<svg\b[\s\S]*?<\/svg>/gi) || [];
+  assert.equal(svgs.length, 7);
+
+  for (const svg of svgs) {
+    assert.doesNotThrow(() => sanitizeTheorySvg(svg));
+    const quality = auditTheorySvgQuality(svg);
+    assert.deepEqual(quality.warnings, [], `Unexpected SVG layout warnings: ${quality.warnings.join('; ')}`);
+  }
+
+  const audit = auditStudentArticleIssues(K3LH_BAB1_PRO_HTML, K3LH_BAB1_PRO_META.title);
+  assert.deepEqual(audit, []);
+
+  const normalized = normalizeBloggerHtmlToPro(K3LH_BAB1_PRO_HTML);
+  const answerCount = (normalized.html.match(/\bdata-answer="[a-e]"/g) || []).length;
+  assert.equal(answerCount, 10);
 });

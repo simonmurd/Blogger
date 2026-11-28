@@ -763,6 +763,7 @@ img {
 }
 
 .sm-ai-diagram {
+  position: relative;
   margin: 22px 0;
   padding: 14px;
   border-radius: 14px;
@@ -770,6 +771,44 @@ img {
   background: var(--cov-bg-grad);
   overflow: hidden;
   transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+.sm-ai-diagram.is-zoomable,
+.post-cover-visual.has-ai-svg {
+  cursor: zoom-in;
+}
+
+.sm-ai-diagram.is-zoomable:hover,
+.post-cover-visual.has-ai-svg:hover {
+  border-color: var(--accent-blue);
+}
+
+.sm-svg-zoom-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--header-bg);
+  backdrop-filter: blur(8px);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0.9;
+  transition: border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.sm-svg-zoom-btn:hover {
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+  opacity: 1;
 }
 
 .sm-ai-diagram svg {
@@ -787,6 +826,215 @@ img {
   color: var(--text-muted);
   text-align: center;
   font-weight: 500;
+}
+
+.sm-kd-box {
+  margin: 0 0 22px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-left: 4px solid var(--accent-blue);
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.10), rgba(6, 182, 212, 0.05));
+}
+
+.sm-kd-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: 'Fira Code', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.45px;
+  text-transform: uppercase;
+  color: var(--accent-blue);
+  margin-bottom: 6px;
+}
+
+.sm-kd-box h3,
+.sm-kd-box h2 {
+  margin: 0 0 8px !important;
+  padding: 0 !important;
+  border: none !important;
+  font-size: 15.5px !important;
+}
+
+.sm-kd-box p {
+  margin-bottom: 6px !important;
+  font-size: 14px;
+  text-align: left !important;
+}
+
+.sm-kd-box p:last-child {
+  margin-bottom: 0 !important;
+}
+
+.sm-quiz-deck {
+  margin: 16px 0 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sm-quiz-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-alt);
+}
+
+.sm-quiz-score {
+  font-family: 'Fira Code', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-blue);
+}
+
+.sm-quiz-reset {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-solid);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sm-quiz-reset:hover {
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+}
+
+.sm-quiz-item {
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-solid);
+}
+
+.sm-quiz-q {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  line-height: 1.6;
+  margin-bottom: 12px;
+}
+
+.sm-quiz-num {
+  flex-shrink: 0;
+  min-width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--bg-card-alt);
+  border: 1px solid var(--border-color);
+  color: var(--accent-blue);
+  font-family: 'Fira Code', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sm-quiz-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sm-quiz-opt {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-alt);
+  color: var(--text-prose);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.sm-quiz-opt:hover {
+  border-color: var(--accent-blue);
+  color: var(--text-main);
+}
+
+.sm-quiz-opt-key {
+  flex-shrink: 0;
+  font-family: 'Fira Code', monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-solid);
+  color: var(--text-muted);
+}
+
+.sm-quiz-opt.is-selected {
+  border-color: var(--accent-blue);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--text-main);
+}
+
+.sm-quiz-opt.is-selected .sm-quiz-opt-key {
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+}
+
+.sm-quiz-opt.is-correct {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--text-main);
+}
+
+.sm-quiz-opt.is-correct .sm-quiz-opt-key {
+  border-color: #10b981;
+  background: #10b981;
+  color: #ffffff;
+}
+
+.sm-quiz-opt.is-wrong {
+  border-color: #f43f5e;
+  background: rgba(244, 63, 94, 0.14);
+  color: var(--text-main);
+}
+
+.sm-quiz-opt.is-wrong .sm-quiz-opt-key {
+  border-color: #f43f5e;
+  background: #f43f5e;
+  color: #ffffff;
+}
+
+.sm-quiz-explain {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  background: var(--bg-card-alt);
+  border: 1px solid var(--border-color);
+  color: var(--text-prose);
+  display: none;
+}
+
+.sm-quiz-explain.is-visible {
+  display: block;
 }
 
 .sm-replaced-legacy-hero,
@@ -3457,12 +3705,26 @@ ins.adsbygoogle iframe {
 }
 
 .act-lightbox-imgwrap {
-  max-height: 76vh;
+  max-height: 78vh;
   overflow: auto;
   background: #ffffff;
   border-radius: 10px;
   padding: 8px;
   text-align: center;
+}
+
+.act-lightbox-imgwrap.is-svg-mode {
+  background: var(--cov-bg-grad);
+  border: 1px solid var(--border-color);
+  padding: 14px;
+}
+
+.act-lightbox-imgwrap.is-svg-mode svg {
+  width: 100%;
+  min-width: 640px;
+  height: auto;
+  display: block;
+  margin: 0 auto;
 }
 
 .act-lightbox-imgwrap img {
@@ -5724,6 +5986,7 @@ ins.adsbygoogle iframe {
       bar.appendChild(btnClose);
 
       var wrap = document.createElement('div');
+      wrap.id = 'sm-act-lb-wrap';
       wrap.className = 'act-lightbox-imgwrap';
       var img = document.createElement('img');
       img.id = 'sm-act-lb-img';
@@ -5743,14 +6006,308 @@ ins.adsbygoogle iframe {
 
     function openActivityLightbox(imgSrc, captionText) {
       var lb = getOrCreateActivityLightbox();
-      var img = document.getElementById('sm-act-lb-img');
+      var wrap = document.getElementById('sm-act-lb-wrap');
       var cap = document.getElementById('sm-act-lb-cap');
-      if (img) {
+      if (wrap) {
+        wrap.classList.remove('is-svg-mode');
+        var img = document.createElement('img');
+        img.id = 'sm-act-lb-img';
         img.src = upgradeBloggerThumbUrl(imgSrc);
         img.alt = captionText || 'Pratinjau Kode';
+        wrap.replaceChildren(img);
       }
       if (cap) cap.textContent = captionText || 'Pratinjau Kode HD';
       lb.classList.add('is-visible');
+    }
+
+    function openSvgLightbox(svgNode, captionText) {
+      if (!svgNode) return;
+      var lb = getOrCreateActivityLightbox();
+      var wrap = document.getElementById('sm-act-lb-wrap');
+      var cap = document.getElementById('sm-act-lb-cap');
+      if (wrap) {
+        wrap.classList.add('is-svg-mode');
+        var cloned = svgNode.cloneNode(true);
+        wrap.replaceChildren(cloned);
+      }
+      if (cap) cap.textContent = captionText || 'Pratinjau Diagram SVG (Geser jika di layar kecil)';
+      lb.classList.add('is-visible');
+    }
+
+    function initSvgZoomHandlers(rootPost) {
+      if (!rootPost || !rootPost.querySelectorAll) return;
+      var targets = rootPost.querySelectorAll('.post-body .sm-ai-diagram:not(.sm-replaced-legacy-hero), .post-cover-visual.has-ai-svg');
+      targets.forEach(function(box) {
+        if (box.getAttribute('data-sm-zoom-init') === '1') return;
+        var svgEl = box.querySelector('svg');
+        if (!svgEl) return;
+        box.setAttribute('data-sm-zoom-init', '1');
+        box.classList.add('is-zoomable');
+
+        var titleText = box.getAttribute('aria-label') || '';
+        var capEl = box.querySelector('.sm-ai-caption');
+        if (!titleText && capEl) titleText = (capEl.textContent || '').trim();
+        if (!titleText) {
+          var tEl = svgEl.querySelector('text');
+          titleText = tEl ? (tEl.textContent || '').trim() : 'Diagram Materi';
+        }
+
+        if (!box.querySelector('.sm-svg-zoom-btn')) {
+          var zBtn = document.createElement('button');
+          zBtn.type = 'button';
+          zBtn.className = 'sm-svg-zoom-btn';
+          zBtn.textContent = 'Perbesar';
+          zBtn.setAttribute('aria-label', 'Perbesar diagram ' + titleText);
+          zBtn.addEventListener('click', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            openSvgLightbox(box.querySelector('svg'), titleText);
+          });
+          box.appendChild(zBtn);
+        }
+
+        box.addEventListener('click', function() {
+          openSvgLightbox(box.querySelector('svg'), titleText);
+        });
+      });
+    }
+
+    function upgradeKdCallout(post, postBody) {
+      if (!postBody || postBody.querySelector('.sm-kd-box')) return;
+      var titleEl = post ? post.querySelector('.post-title') : null;
+      var pageTitleLow = (titleEl ? titleEl.textContent : '').replace(/\\s+/g, ' ').trim().toLowerCase();
+
+      // Hide redundant first H2/H3 at top of post body if it merely repeats the post title
+      var firstEl = postBody.firstElementChild;
+      var scanCount = 0;
+      while (firstEl && scanCount < 4) {
+        scanCount++;
+        if (firstEl.classList && (firstEl.classList.contains('sm-replaced-legacy-hero') || firstEl.classList.contains('sm-empty-spacer') || firstEl.classList.contains('sm-ai-diagram'))) {
+          firstEl = firstEl.nextElementSibling;
+          continue;
+        }
+        if (/^H[1-3]$/.test(firstEl.tagName)) {
+          var headLow = (firstEl.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          if (headLow.length >= 6 && pageTitleLow.indexOf(headLow) !== -1 && !/pendahuluan|kompetensi/i.test(headLow)) {
+            firstEl.classList.add('sm-empty-spacer');
+          }
+        }
+        break;
+      }
+
+      // Wrap Kompetensi Dasar / Tujuan Pembelajaran heading + its short competency points
+      var headings = postBody.querySelectorAll('h2, h3, .sm-article-subheading');
+      for (var i = 0; i < headings.length; i++) {
+        var h = headings[i];
+        if (h.closest && h.closest('.sm-kd-box, .act-deck, .gs-deck')) continue;
+        var hTxt = (h.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (!/^(?:Kompetensi Dasar|Tujuan Pembelajaran|Capaian Pembelajaran)$/i.test(hTxt)) continue;
+
+        var siblings = [];
+        var cur = h.nextElementSibling;
+        while (cur && siblings.length < 5) {
+          if (/^H[1-6]$/.test(cur.tagName) || (cur.classList && (cur.classList.contains('sm-article-subheading') || cur.classList.contains('sm-ai-diagram')))) {
+            break;
+          }
+          var pTxt = (cur.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (cur.tagName === 'P' && (/^(?:\\d+\\.\\d+|Siswa|Peserta didik)/i.test(pTxt) || pTxt.length <= 160)) {
+            siblings.push(cur);
+            cur = cur.nextElementSibling;
+          } else {
+            break;
+          }
+        }
+
+        if (siblings.length > 0 && h.parentNode) {
+          var box = document.createElement('div');
+          box.className = 'sm-kd-box';
+          var badge = document.createElement('div');
+          badge.className = 'sm-kd-badge';
+          badge.textContent = 'Target Belajar Bab Ini';
+          box.appendChild(badge);
+          h.parentNode.insertBefore(box, h);
+          box.appendChild(h);
+          siblings.forEach(function(sib) { box.appendChild(sib); });
+        }
+        break;
+      }
+    }
+
+    function upgradeInteractiveMcqQuiz(postBody) {
+      if (!postBody || !postBody.querySelectorAll) return;
+      var olLists = postBody.querySelectorAll('ol');
+      olLists.forEach(function(ol) {
+        if (ol.closest && ol.closest('.act-deck, .gs-deck, .sm-quiz-deck')) return;
+        if (ol.parentElement && ol.parentElement.tagName === 'LI') return;
+
+        var items = [];
+        for (var i = 0; i < ol.children.length; i++) {
+          var li = ol.children[i];
+          if (li.tagName !== 'LI') continue;
+          var subOl = null;
+          for (var c = 0; c < li.children.length; c++) {
+            if (li.children[c].tagName === 'OL') {
+              subOl = li.children[c];
+              break;
+            }
+          }
+          if (!subOl || subOl.children.length < 2) continue;
+
+          // Extract question stem text excluding nested sub-<ol>
+          var stemParts = [];
+          for (var n = 0; n < li.childNodes.length; n++) {
+            if (li.childNodes[n] === subOl) continue;
+            stemParts.push(li.childNodes[n].textContent || '');
+          }
+          var stem = stemParts.join(' ').replace(/\\s+/g, ' ').trim();
+          var opts = [];
+          for (var o = 0; o < subOl.children.length; o++) {
+            var optLi = subOl.children[o];
+            if (optLi.tagName !== 'LI') continue;
+            var letter = String.fromCharCode(97 + opts.length);
+            opts.push({
+              key: letter,
+              text: (optLi.textContent || '').replace(/\\s+/g, ' ').trim()
+            });
+          }
+
+          if (stem && opts.length >= 2) {
+            items.push({
+              num: items.length + 1,
+              stem: stem,
+              opts: opts,
+              answer: (li.getAttribute('data-answer') || '').trim().toLowerCase(),
+              explain: (li.getAttribute('data-explain') || '').trim()
+            });
+          }
+        }
+
+        if (items.length < 2 || !ol.parentNode) return;
+
+        var hasAnyKey = items.some(function(it) { return /^[a-e]$/.test(it.answer); });
+        var deck = document.createElement('div');
+        deck.className = 'sm-quiz-deck';
+
+        var toolbar = document.createElement('div');
+        toolbar.className = 'sm-quiz-toolbar';
+        var scoreEl = document.createElement('span');
+        scoreEl.className = 'sm-quiz-score';
+        scoreEl.textContent = hasAnyKey
+          ? 'Latihan Interaktif: 0 / ' + items.length + ' terjawab'
+          : 'Mode Latihan Mandiri (' + items.length + ' soal pilihan ganda)';
+        var resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'sm-quiz-reset';
+        resetBtn.textContent = 'Ulangi Kuis';
+        toolbar.appendChild(scoreEl);
+        toolbar.appendChild(resetBtn);
+        deck.appendChild(toolbar);
+
+        var cardCtrls = [];
+
+        function updateScore() {
+          var answered = 0;
+          var correct = 0;
+          cardCtrls.forEach(function(ctrl) {
+            if (ctrl.chosen) {
+              answered++;
+              if (ctrl.item.answer && ctrl.chosen === ctrl.item.answer) correct++;
+            }
+          });
+          if (hasAnyKey) {
+            scoreEl.textContent = 'Skor Latihan: ' + correct + ' benar (' + answered + '/' + items.length + ' terjawab)';
+          } else {
+            scoreEl.textContent = 'Mode Latihan Mandiri: ' + answered + ' / ' + items.length + ' soal ditandai';
+          }
+        }
+
+        items.forEach(function(item) {
+          var card = document.createElement('div');
+          card.className = 'sm-quiz-item';
+
+          var qRow = document.createElement('div');
+          qRow.className = 'sm-quiz-q';
+          var numBadge = document.createElement('span');
+          numBadge.className = 'sm-quiz-num';
+          numBadge.textContent = String(item.num);
+          var stemSpan = document.createElement('span');
+          stemSpan.textContent = item.stem;
+          qRow.appendChild(numBadge);
+          qRow.appendChild(stemSpan);
+          card.appendChild(qRow);
+
+          var optsWrap = document.createElement('div');
+          optsWrap.className = 'sm-quiz-opts';
+          var explainBox = document.createElement('div');
+          explainBox.className = 'sm-quiz-explain';
+
+          var ctrl = { item: item, chosen: '', btns: [], explainBox: explainBox };
+
+          item.opts.forEach(function(opt) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'sm-quiz-opt';
+
+            var kSpan = document.createElement('span');
+            kSpan.className = 'sm-quiz-opt-key';
+            kSpan.textContent = opt.key.toUpperCase();
+
+            var tSpan = document.createElement('span');
+            tSpan.textContent = opt.text;
+
+            btn.appendChild(kSpan);
+            btn.appendChild(tSpan);
+
+            btn.addEventListener('click', function() {
+              ctrl.chosen = opt.key;
+              ctrl.btns.forEach(function(bObj) {
+                bObj.el.classList.remove('is-selected', 'is-correct', 'is-wrong');
+                if (item.answer) {
+                  if (bObj.key === item.answer) {
+                    bObj.el.classList.add('is-correct');
+                  } else if (bObj.key === opt.key) {
+                    bObj.el.classList.add('is-wrong');
+                  }
+                } else if (bObj.key === opt.key) {
+                  bObj.el.classList.add('is-selected');
+                }
+              });
+
+              if (item.answer) {
+                var isRight = opt.key === item.answer;
+                explainBox.textContent = (isRight ? 'Benar! ' : 'Kurang tepat (kunci: ' + item.answer.toUpperCase() + '). ') + (item.explain || '');
+                explainBox.classList.add('is-visible');
+              } else {
+                explainBox.classList.remove('is-visible');
+              }
+              updateScore();
+            });
+
+            ctrl.btns.push({ key: opt.key, el: btn });
+            optsWrap.appendChild(btn);
+          });
+
+          card.appendChild(optsWrap);
+          card.appendChild(explainBox);
+          deck.appendChild(card);
+          cardCtrls.push(ctrl);
+        });
+
+        resetBtn.addEventListener('click', function() {
+          cardCtrls.forEach(function(ctrl) {
+            ctrl.chosen = '';
+            ctrl.btns.forEach(function(bObj) {
+              bObj.el.classList.remove('is-selected', 'is-correct', 'is-wrong');
+            });
+            ctrl.explainBox.classList.remove('is-visible');
+            ctrl.explainBox.textContent = '';
+          });
+          updateScore();
+        });
+
+        ol.parentNode.insertBefore(deck, ol);
+        ol.style.display = 'none';
+      });
     }
 
     function appendInlineCodeNodes(parentEl, textStr) {
@@ -6544,14 +7101,15 @@ ins.adsbygoogle iframe {
           var seenToc = {};
           var hNodes = postBody.querySelectorAll('.sm-article-subheading, h2, h3');
           hNodes.forEach(function(hEl, idx) {
-            if (hEl.closest && hEl.closest('.act-deck, .gs-deck')) return;
+            if (hEl.closest && hEl.closest('.act-deck, .gs-deck, .sm-kd-box, .sm-quiz-deck')) return;
+            if (hEl.classList && hEl.classList.contains('sm-empty-spacer')) return;
             var t = (hEl.textContent || '').replace(/\\s+/g, ' ').trim();
             if (!t || t.length < 2 || t.length > 72) return;
             var k = t.toLowerCase();
             if (seenToc[k]) return;
             seenToc[k] = true;
             if (!hEl.id) hEl.id = 'sm-sec-' + (idx + 1);
-            tocItems.push({ id: hEl.id, label: t, highlight: false });
+            tocItems.push({ id: hEl.id, label: t, highlight: /^(?:Zona Aktivitas|Rangkuman|Ulangan Akhir)/i.test(t) });
           });
 
           var gsEl = postBody.querySelector('.gs-deck');
@@ -6590,7 +7148,7 @@ ins.adsbygoogle iframe {
 
             var tocUl = document.createElement('ul');
             tocUl.className = 'sm-toc-list';
-            tocItems.slice(0, 8).forEach(function(item) {
+            tocItems.slice(0, 18).forEach(function(item) {
               var li = document.createElement('li');
               var a = document.createElement('a');
               a.className = 'sm-toc-link' + (item.highlight ? ' is-highlight' : '');
@@ -6784,6 +7342,7 @@ ins.adsbygoogle iframe {
       if (insertedCount > 0) {
         suppressLeadingLegacyHero(postBody);
         formatArticleProse(postBody);
+        initSvgZoomHandlers(post);
       }
     }
 
@@ -6854,6 +7413,15 @@ ins.adsbygoogle iframe {
     upgradePostActivities();
     upgradeFeedBentoCards();
     formatArticleProse();
+    document.querySelectorAll('.posts-feed-grid .post').forEach(function(p) {
+      var pb = p.querySelector('.post-body');
+      var cwCheck = document.getElementById('content-wrapper');
+      if (pb && cwCheck && cwCheck.classList.contains('single-focus-mode')) {
+        upgradeKdCallout(p, pb);
+        upgradeInteractiveMcqQuiz(pb);
+        initSvgZoomHandlers(p);
+      }
+    });
     initAutoSvgEngine();
     enhanceArticleExperience();
 

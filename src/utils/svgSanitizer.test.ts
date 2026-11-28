@@ -5,6 +5,7 @@ import {
   buildBloggerSvgSnippet,
   repairBloggerMangledSvgMarkup,
   detectMangledSvgIssues,
+  auditTheorySvgQuality,
 } from './svgSanitizer.ts';
 
 test('sanitizeTheorySvg strips scripts, event handlers, normalizes viewBox, and emits explicit closing tags', () => {
@@ -74,6 +75,30 @@ test('detectMangledSvgIssues flags nested shapes, trapped shortcodes, and duplic
   assert.equal(report.mangledNestedSvgCount, 1);
   assert.equal(report.brokenShortcodeInsideSvgCount, 1);
   assert.equal(report.duplicateHeroCount, 1);
+});
+
+test('auditTheorySvgQuality detects line-over-text intersections and narrow box overflows', () => {
+  const buggySvg = `<svg viewBox="0 0 800 360">
+    <text x="40" y="45" font-size="14">KATALOG SIMBOL K3LH // LAB-TJKT</text>
+    <path d="M16 40h768" stroke="#334155"></path>
+    <rect x="350" y="320" width="100" height="25" rx="4"></rect>
+    <text x="400" y="337" text-anchor="middle" font-size="12">UU KESELAMATAN KERJA</text>
+  </svg>`;
+
+  const audit = auditTheorySvgQuality(buggySvg);
+  assert.equal(audit.ok, false);
+  assert.ok(audit.issues.some((i) => i.code === 'line-over-text'));
+  assert.ok(audit.issues.some((i) => i.code === 'box-overflow'));
+
+  const cleanSvg = `<svg viewBox="0 0 800 360">
+    <text x="40" y="36" font-size="14">KATALOG SIMBOL K3LH</text>
+    <line x1="36" y1="54" x2="764" y2="54" stroke="#334155"></line>
+    <rect x="280" y="100" width="240" height="44" rx="8"></rect>
+    <text x="400" y="126" text-anchor="middle" font-size="12">UU KESELAMATAN KERJA</text>
+  </svg>`;
+  const cleanAudit = auditTheorySvgQuality(cleanSvg);
+  assert.equal(cleanAudit.ok, true);
+  assert.equal(cleanAudit.warnings.length, 0);
 });
 
 test('sanitizeTheorySvg throws on empty or non-SVG output', () => {

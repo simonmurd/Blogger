@@ -319,6 +319,209 @@ export function sanitizeTheorySvg(rawInput: string): SanitizedSvgResult {
   };
 }
 
+export interface SvgQualityIssue {
+  code: 'line-over-text' | 'box-overflow' | 'outside-viewbox';
+  message: string;
+}
+
+export interface SvgQualityAuditResult {
+  ok: boolean;
+  warnings: string[];
+  issues: SvgQualityIssue[];
+}
+
+function parseNumAttr(attrs: string, name: string): number | null {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const m = attrs.match(re);
+  if (!m) return null;
+  const val = Number.parseFloat((m[1] ?? m[2] ?? '').trim());
+  return Number.isFinite(val) ? val : null;
+}
+
+function parseStrAttr(attrs: string, name: string): string {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const m = attrs.match(re);
+  return (m?.[1] ?? m?.[2] ?? '').trim();
+}
+
+/**
+ * Audits an SVG diagram for common Grade-10 readability / layout bugs:
+ * 1) Horizontal <line> or <path> cutting straight through <text> baseline
+ * 2) <text> inside a narrow <rect> card or rotated pill overflowing its box
+ * 3) Coordinates overflowing outside the SVG viewBox
+ */
+export function auditTheorySvgQuality(svgMarkup: string): SvgQualityAuditResult {
+  const issues: SvgQualityIssue[] = [];
+  const source = String(svgMarkup || '');
+  if (!source.trim()) {
+    return { ok: true, warnings: [], issues: [] };
+  }
+
+  const vbMatch = source.match(/\bviewBox\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  let vbX = 0;
+  let vbY = 0;
+  let vbW = 800;
+  let vbH = 420;
+  if (vbMatch) {
+    const nums = (vbMatch[1] ?? vbMatch[2] ?? '').trim().split(/[\s,]+/).map(Number);
+    if (nums.length === 4 && nums.every((n) => Number.isFinite(n))) {
+      [vbX, vbY, vbW, vbH] = nums;
+    }
+  }
+
+  // Collect rects with global-ish geometry (top-level or simple group transform support)
+  interface RectBox {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }
+  const rects: RectBox[] = [];
+  const rectRe = /<rect\b([^>]*)>/gi;
+  let rm: RegExpExecArray | null;
+  while ((rm = rectRe.exec(source)) !== null) {
+    const a = rm[1] || '';
+    const x = parseNumAttr(a, 'x') ?? 0;
+    const y = parseNumAttr(a, 'y') ?? 0;
+    const w = parseNumAttr(a, 'width') ?? 0;
+    const h = parseNumAttr(a, 'height') ?? 0;
+    if (w > 12 && h > 10 && w < vbW - 10) {
+      rects.push({ x, y, w, h });
+    }
+  }
+
+  // Collect horizontal lines and simple M x y h len / M x y H x2 paths
+  interface HLine {
+    x1: number;
+    x2: number;
+    y: number;
+  }
+  const hLines: HLine[] = [];
+  const lineRe = /<line\b([^>]*)>/gi;
+  let lm: RegExpExecArray | null;
+  while ((lm = lineRe.exec(source)) !== null) {
+    const a = lm[1] || '';
+    const x1 = parseNumAttr(a, 'x1');
+    const x2 = parseNumAttr(a, 'x2');
+    const y1 = parseNumAttr(a, 'y1');
+    const y2 = parseNumAttr(a, 'y2');
+    if (x1 !== null && x2 !== null && y1 !== null && y2 !== null && Math.abs(y1 - y2) <= 2) {
+      hLines.push({ x1: Math.min(x1, x2), x2: Math.max(x1, x2), y: y1 });
+    }
+  }
+
+  const pathRe = /<path\b([^>]*)>/gi;
+  let pm: RegExpExecArray | null;
+  while ((pm = pathRe.exec(source)) !== null) {
+    const d = parseStrAttr(pm[1] || '', 'd');
+    const relH = d.match(/^M\s*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)\s*h\s*(-?\d+(?:\.\d+)?)$/i);
+    if (relH) {
+      const mx = Number(relH[1]);
+      const my = Number(relH[2]);
+      const dx = Number(relH[3]);
+      hLines.push({ x1: Math.min(mx, mx + dx), x2: Math.max(mx, mx + dx), y: my });
+      continue;
+    }
+    const absH = d.match(/^M\s*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)\s*H\s*(-?\d+(?:\.\d+)?)$/i);
+    if (absH) {
+      const mx = Number(absH[1]);
+      const my = Number(absH[2]);
+      const x2 = Number(absH[3]);
+      hLines.push({ x1: Math.min(mx, x2), x2: Math.max(mx, x2), y: my });
+    }
+  }
+
+  // Inspect every <text ...>...</text>
+  const textRe = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
+  let tm: RegExpExecArray | null;
+  while ((tm = textRe.exec(source)) !== null) {
+    const attrs = tm[1] || '';
+    const rawInner = tm[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    if (!rawInner) continue;
+
+    const tx = parseNumAttr(attrs, 'x');
+    const ty = parseNumAttr(attrs, 'y');
+    if (tx === null || ty === null) continue;
+
+    const fontSize = parseNumAttr(attrs, 'font-size') ?? 13;
+    const anchor = (parseStrAttr(attrs, 'text-anchor') || 'start').toLowerCase();
+    const transform = parseStrAttr(attrs, 'transform');
+    const estWidth = rawInner.length * fontSize * 0.56;
+
+    const rotMatch = transform.match(/rotate\(\s*(-?\d+(?:\.\d+)?)/i);
+    const angle = rotMatch ? Math.abs(Number(rotMatch[1])) % 180 : 0;
+    const isRotatedVertical = Math.abs(angle - 90) <= 15;
+
+    // 1. Check viewBox bottom clipping
+    if (!isRotatedVertical && (ty > vbY + vbH - 2 || ty < vbY + 6)) {
+      issues.push({
+        code: 'outside-viewbox',
+        message: `Teks "${rawInner.slice(0, 32)}" berada di tepi/luar viewBox (y=${ty}, tinggi=${vbH}).`,
+      });
+    }
+
+    if (isRotatedVertical) {
+      // Check containing rect height
+      const box = rects.find((r) => tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h);
+      if (box && estWidth > box.h + 14) {
+        issues.push({
+          code: 'box-overflow',
+          message: `Teks vertikal "${rawInner.slice(0, 28)}" melebihi tinggi kotaknya (${Math.round(estWidth)}px > ${box.h}px).`,
+        });
+      }
+      continue;
+    }
+
+    let xStart = tx;
+    let xEnd = tx + estWidth;
+    if (anchor === 'middle') {
+      xStart = tx - estWidth / 2;
+      xEnd = tx + estWidth / 2;
+    } else if (anchor === 'end') {
+      xStart = tx - estWidth;
+      xEnd = tx;
+    }
+
+    // 2. Check horizontal lines cutting across text middle/baseline
+    const textMidY = ty - fontSize * 0.35;
+    for (const hl of hLines) {
+      if (Math.abs(hl.y - textMidY) <= Math.max(7, fontSize * 0.45)) {
+        const overlapX = Math.min(xEnd, hl.x2) - Math.max(xStart, hl.x1);
+        if (overlapX > 16) {
+          issues.push({
+            code: 'line-over-text',
+            message: `Garis horizontal (y=${hl.y}) memotong teks "${rawInner.slice(0, 32)}" (y=${ty}).`,
+          });
+          break;
+        }
+      }
+    }
+
+    // 3. Check container rect horizontal overflow (find tightest enclosing rect around (tx, ty))
+    const enclosing = rects
+      .filter((r) => tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h + 6)
+      .sort((a, b) => a.w * a.h - b.w * b.h)[0];
+    if (enclosing) {
+      const boxRight = enclosing.x + enclosing.w;
+      const boxLeft = enclosing.x;
+      if (xEnd > boxRight + 10 || xStart < boxLeft - 10) {
+        issues.push({
+          code: 'box-overflow',
+          message: `Teks "${rawInner.slice(0, 30)}" keluar dari batas kotak lebar ${enclosing.w}px.`,
+        });
+      }
+    }
+  }
+
+  // Deduplicate warnings cleanly
+  const uniqueWarnings = Array.from(new Set(issues.map((i) => i.message)));
+  return {
+    ok: uniqueWarnings.length === 0,
+    warnings: uniqueWarnings,
+    issues,
+  };
+}
+
 export function buildBloggerSvgSnippet(params: {
   svg: string;
   title: string;

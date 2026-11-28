@@ -24,13 +24,21 @@ test('BLOGGER_FULL_XML maintains valid XML structure, CDATA boundaries, and Ide 
   const scriptBody = BLOGGER_FULL_XML.slice(scriptStart + scriptMarker.length, scriptEnd);
   assert.equal(scriptBody.includes(']]>'), false);
 
-  // Verify Ide #2 & Ide #1 symbols are present
+  // Verify Ide #2 & Ide #1 + Student Reading/Quiz UX symbols are present
   assert.ok(scriptBody.includes('function repairMangledPostSvgs('));
   assert.ok(scriptBody.includes('function suppressLeadingLegacyHero('));
   assert.ok(scriptBody.includes('function cleanLegacyInlineProseStyles('));
   assert.ok(scriptBody.includes('function isLegacySectionHeadingText('));
   assert.ok(scriptBody.includes('function initAutoSvgEngine('));
   assert.ok(scriptBody.includes('function applyAutoSvgPayload('));
+  assert.ok(scriptBody.includes('function openSvgLightbox('));
+  assert.ok(scriptBody.includes('function initSvgZoomHandlers('));
+  assert.ok(scriptBody.includes('function upgradeKdCallout('));
+  assert.ok(scriptBody.includes('function upgradeInteractiveMcqQuiz('));
+  assert.ok(scriptBody.includes('tocItems.slice(0, 18)'));
+  assert.ok(skinCss.includes('.sm-kd-box'));
+  assert.ok(skinCss.includes('.sm-quiz-deck'));
+  assert.ok(skinCss.includes('.sm-svg-zoom-btn'));
 
   // Ensure the extracted JavaScript parses cleanly without syntax errors
   assert.doesNotThrow(() => {

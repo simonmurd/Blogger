@@ -36,10 +36,12 @@ import {
   isLikelyHtmlContent,
 } from '../utils/articleDiagramAssembler';
 import {
+  auditStudentArticleIssues,
   normalizeBloggerHtmlToPro,
   normalizePublicAutoSvgApiUrl,
   type BloggerHtmlCleanStats,
 } from '../utils/bloggerHtmlProCleaner';
+import { K3LH_BAB1_PRO_HTML, K3LH_BAB1_PRO_META } from '../data/k3lhBab1ProArticle';
 
 interface TheoryPreset {
   id: string;
@@ -255,6 +257,7 @@ export function AiSvgGenerator() {
     removeHeroImage: boolean;
   } | null>(null);
   const [instantRepairMessage, setInstantRepairMessage] = useState<string | null>(null);
+  const [loadedPresetSummary, setLoadedPresetSummary] = useState<string[] | null>(null);
 
   const detectedImages = useMemo(
     () => extractImageBlocksFromHtml(fullArticleText),
@@ -264,6 +267,11 @@ export function AiSvgGenerator() {
   const mangledSvgReport = useMemo(
     () => detectMangledSvgIssues(fullArticleText),
     [fullArticleText]
+  );
+
+  const studentAuditIssues = useMemo(
+    () => auditStudentArticleIssues(fullArticleText, articleTitle),
+    [fullArticleText, articleTitle]
   );
 
   const hasMangledSvgIssues =
@@ -374,9 +382,26 @@ export function AiSvgGenerator() {
     setFullArticleText(repaired.html);
     setAutoProFormat(true);
     setShowAssembledHtml(true);
+    setLoadedPresetSummary(null);
     setInstantRepairMessage(
       `HTML diperbaiki instan (0 kuota AI): ${repaired.stats.repairedDiagrams} diagram SVG dirapikan agar tidak tertindih Blogger, ${repaired.stats.extractedShortcodes} shortcode diselamatkan, ${repaired.stats.diagramsPreserved} SVG terjaga.`
     );
+  };
+
+  const handleLoadK3lhBab1Pro = () => {
+    setArticleUrl(K3LH_BAB1_PRO_META.url);
+    setArticleTitle(K3LH_BAB1_PRO_META.title);
+    setArticleCategory(K3LH_BAB1_PRO_META.category);
+    setFullArticleText(K3LH_BAB1_PRO_HTML);
+    setSlots([]);
+    setArticleSummary('');
+    setFetchedMeta(null);
+    setFetchUrlError(null);
+    setAnalyzeError(null);
+    setInstantRepairMessage(null);
+    setAutoProFormat(true);
+    setShowAssembledHtml(false);
+    setLoadedPresetSummary(K3LH_BAB1_PRO_META.summaryOfFixes);
   };
 
   const handleSelectPreset = (preset: TheoryPreset) => {
@@ -1134,21 +1159,32 @@ export function AiSvgGenerator() {
                   Cover Utama &amp; Diagram Sisipan beserta posisi tempelnya di Blogger.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setArticleTitle('Konsep VLAN, Trunking 802.1Q, dan Efisiensi Subnetting VLSM');
-                  setArticleCategory('XI TJKT Jaringan');
-                  setFullArticleText(SAMPLE_FULL_ARTICLE);
-                  setFetchedMeta(null);
-                  setFetchUrlError(null);
-                  setAnalyzeError(null);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-950 hover:bg-slate-800 text-cyan-300 border border-slate-800 hover:border-cyan-500/40 transition-colors"
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                Isi Contoh Artikel Lengkap
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleLoadK3lhBab1Pro}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 transition-colors"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  Muat K3LH Bab 1 (Versi Pro Diperbaiki)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setArticleTitle('Konsep VLAN, Trunking 802.1Q, dan Efisiensi Subnetting VLSM');
+                    setArticleCategory('XI TJKT Jaringan');
+                    setFullArticleText(SAMPLE_FULL_ARTICLE);
+                    setFetchedMeta(null);
+                    setFetchUrlError(null);
+                    setAnalyzeError(null);
+                    setLoadedPresetSummary(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-950 hover:bg-slate-800 text-cyan-300 border border-slate-800 hover:border-cyan-500/40 transition-colors"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  Isi Contoh Artikel Lengkap
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1248,6 +1284,45 @@ export function AiSvgGenerator() {
               <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-xs text-emerald-200 flex items-center gap-2">
                 <Check className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>{instantRepairMessage}</span>
+              </div>
+            )}
+
+            {loadedPresetSummary && (
+              <div className="p-4 rounded-xl bg-emerald-950/35 border border-emerald-500/45 text-xs text-emerald-100 space-y-1.5">
+                <div className="font-bold text-emerald-300 flex items-center gap-2">
+                  <ClipboardCheck className="w-4 h-4 shrink-0" />
+                  Naskah Pro Siap Tempel: {K3LH_BAB1_PRO_META.title} (7 SVG Bersih + Kuis Interaktif)
+                </div>
+                <ul className="list-disc list-inside text-[11px] text-emerald-100/90 space-y-0.5">
+                  {loadedPresetSummary.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {studentAuditIssues.length > 0 && (
+              <div className="p-4 rounded-xl bg-sky-950/35 border border-sky-500/45 text-xs text-sky-100 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-sky-200 flex items-center gap-2">
+                    <Info className="w-4 h-4 text-sky-400 shrink-0" />
+                    Audit Sudut Pandang Siswa Kelas X ({studentAuditIssues.length} temuan)
+                  </div>
+                  {/k3lh/i.test(`${articleTitle} ${articleUrl}`) && (
+                    <button
+                      type="button"
+                      onClick={handleLoadK3lhBab1Pro}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition-colors"
+                    >
+                      Terapkan Paket Perbaikan K3LH Bab 1
+                    </button>
+                  )}
+                </div>
+                <ul className="list-disc list-inside text-[11px] text-sky-100/90 space-y-1">
+                  {studentAuditIssues.map((issue, idx) => (
+                    <li key={idx}>{issue.message}</li>
+                  ))}
+                </ul>
               </div>
             )}
 

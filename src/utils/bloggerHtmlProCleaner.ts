@@ -1,4 +1,4 @@
-import { sanitizeTheorySvg } from './svgSanitizer.ts';
+import { auditTheorySvgQuality, sanitizeTheorySvg } from './svgSanitizer.ts';
 
 export interface BloggerHtmlCleanStats {
   diagramsPreserved: number;
@@ -228,9 +228,25 @@ function splitMergedInlineItems(line: string): string[] {
     .filter(Boolean);
 }
 
+export function fixIndonesianEducationalTypos(text: string): string {
+  let out = String(text || '');
+  out = out.replace(/\bIntelegen\b/g, 'Intelijen').replace(/\bintelegen\b/gi, 'intelijen');
+  out = out.replace(/\bResiko\b/g, 'Risiko').replace(/\bresiko\b/g, 'risiko');
+  out = out.replace(/\.{5,}/g, '....');
+  out = out.replace(
+    /\bTidak lupa ingatan\s*\(gila\)\.?/gi,
+    'Sehat akal dan daya ingat (tidak mengalami gangguan kejiwaan).'
+  );
+  out = out.replace(
+    /bagi para pemakai jalan\b/gi,
+    'bagi pekerja, siswa, maupun pengguna area kerja'
+  );
+  return out;
+}
+
 function formatLineInline(text: string): string {
-  // Normalize whitespace & format square meters cleanly without ugly inline styles
-  let out = escapeHtmlText(text);
+  // Normalize whitespace, educational typos, & format square meters cleanly without ugly inline styles
+  let out = escapeHtmlText(fixIndonesianEducationalTypos(text));
   out = out.replace(/(\d+(?:,\d+)?)\s*m2\b/g, '$1 m<sup>2</sup>');
   out = out.replace(/(\d+(?:,\d+)?)\s*m²/g, '$1 m<sup>2</sup>');
   out = out.replace(/²/g, '<sup>2</sup>');
@@ -359,28 +375,65 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
     (_m, inner: string) => inner
   );
 
-  // Convert explicit <h1..h6> or block wrappers into line tokens separated by block boundaries
+  // Convert explicit <h1..h6>, lists, or block wrappers into line tokens separated by block boundaries
   interface RawLineToken {
-    kind: 'protected' | 'img' | 'line';
+    kind: 'protected' | 'img' | 'line' | 'list-close';
     raw: string;
     plain: string;
     explicitHeading?: 2 | 3;
     hadHeadingHint: boolean;
+    dataAnswer?: string;
+    dataExplain?: string;
+    htmlListRole?: 'ol' | 'ol-a' | 'ul';
+    htmlListStart?: number;
   }
 
   const tokens: RawLineToken[] = [];
 
-  // Normalize block separators cleanly
-  const blockSplitHtml = working
+  // Pre-mark explicit <ol>, <ol type="a">, <ul> and attach <li ...> attributes onto the same line as their text
+  const preMarkedLists = working
+    .replace(/<ol\b[^>]*type\s*=\s*["']a["'][^>]*>/gi, '\n[[SM_OL_A_OPEN]]\n')
+    .replace(/<ol\b[^>]*start\s*=\s*["'](\d+)["'][^>]*>/gi, '\n[[SM_OL_OPEN:$1]]\n')
+    .replace(/<ol\b[^>]*>/gi, '\n[[SM_OL_OPEN:1]]\n')
+    .replace(/<\/ol>/gi, '\n[[SM_OL_CLOSE]]\n')
+    .replace(/<ul\b[^>]*>/gi, '\n[[SM_UL_OPEN]]\n')
+    .replace(/<\/ul>/gi, '\n[[SM_UL_CLOSE]]\n')
+    .replace(/(<li\b[^>]*>)\s+/gi, '$1')
+    .replace(/(<li\b[^>]*>)/gi, '\n$1');
+
+  // Normalize block separators cleanly while keeping opening <li ...> tag metadata if present
+  const blockSplitHtml = preMarkedLists
     .replace(/(\[\[SM_PROTECTED_\d+\]\])/g, '\n$1\n')
     .replace(/(<img\b[^>]*>)/gi, '\n$1\n')
     .replace(/<\/(?:div|p|h[1-6]|li|blockquote|section|article)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n');
 
+  const htmlListStack: Array<{ role: 'ol' | 'ol-a' | 'ul'; start: number }> = [];
   const rawLines = blockSplitHtml.split('\n');
   for (const rawLine of rawLines) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
+
+    if (trimmed === '[[SM_OL_A_OPEN]]') {
+      htmlListStack.push({ role: 'ol-a', start: 1 });
+      continue;
+    }
+    const olOpenM = trimmed.match(/^\[\[SM_OL_OPEN:(\d+)\]\]$/);
+    if (olOpenM) {
+      htmlListStack.push({ role: 'ol', start: Number(olOpenM[1]) || 1 });
+      continue;
+    }
+    if (trimmed === '[[SM_UL_OPEN]]') {
+      htmlListStack.push({ role: 'ul', start: 1 });
+      continue;
+    }
+    if (trimmed === '[[SM_OL_CLOSE]]' || trimmed === '[[SM_UL_CLOSE]]') {
+      const popped = htmlListStack.pop();
+      if (popped && popped.role !== 'ol-a') {
+        tokens.push({ kind: 'list-close', raw: '', plain: '', hadHeadingHint: false });
+      }
+      continue;
+    }
 
     const protMatch = trimmed.match(/^\[\[SM_PROTECTED_(\d+)\]\]$/);
     if (protMatch) {
@@ -403,11 +456,16 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
         : 3
       : undefined;
 
+    const isLiLine = /^<li\b/i.test(trimmed);
+    const activeHtmlList =
+      isLiLine && htmlListStack.length > 0 ? htmlListStack[htmlListStack.length - 1] : undefined;
+
     const hadHeadingHint =
-      Boolean(explicitHeading) ||
-      /<b\b|<strong\b|color:\s*#ffa400|font-size:\s*(?:large|x-large|1\.[2-9]\d*em|\d{2}px)/i.test(
-        trimmed
-      );
+      !isLiLine &&
+      (Boolean(explicitHeading) ||
+        /<b\b|<strong\b|color:\s*#ffa400|font-size:\s*(?:large|x-large|1\.[2-9]\d*em|\d{2}px)/i.test(
+          trimmed
+        ));
 
     // Strip inline formatting tags cleanly without inserting stray spaces inside words/units (e.g. m<span>²</span> -> m²)
     const withoutInlineTags = trimmed.replace(
@@ -420,8 +478,16 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
 
     if (!plain) continue;
 
-    // Split glued MCQ options or glued numbered lines
-    const subLines = explicitHeading ? [plain] : splitMergedInlineItems(plain);
+    const dataAnswerMatch = trimmed.match(/\bdata-answer\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const dataExplainMatch = trimmed.match(/\bdata-explain\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const dataAnswer = (dataAnswerMatch?.[1] ?? dataAnswerMatch?.[2] ?? '').trim().toLowerCase();
+    const dataExplain = decodeHtmlEntitiesBasic(
+      (dataExplainMatch?.[1] ?? dataExplainMatch?.[2] ?? '').trim()
+    );
+
+    // Split glued MCQ options or glued numbered lines (unless already an explicit <li> item inside <ol>/<ul>)
+    const subLines =
+      explicitHeading || isLiLine ? [plain] : splitMergedInlineItems(plain);
     for (let sIdx = 0; sIdx < subLines.length; sIdx++) {
       tokens.push({
         kind: 'line',
@@ -429,6 +495,10 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
         plain: subLines[sIdx],
         explicitHeading: sIdx === 0 ? explicitHeading : undefined,
         hadHeadingHint: sIdx === 0 ? hadHeadingHint : false,
+        dataAnswer: sIdx === 0 && dataAnswer ? dataAnswer : undefined,
+        dataExplain: sIdx === 0 && dataExplain ? dataExplain : undefined,
+        htmlListRole: sIdx === 0 ? activeHtmlList?.role : undefined,
+        htmlListStart: sIdx === 0 ? activeHtmlList?.start : undefined,
       });
     }
   }
@@ -442,9 +512,12 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
   interface OlItem {
     text: string;
     subOptions: string[];
+    dataAnswer?: string;
+    dataExplain?: string;
   }
   let currentOl: OlItem[] | null = null;
   let currentOlStart = 1;
+  let currentUl: string[] | null = null;
   let currentStandaloneAlphaList: string[] | null = null;
 
   const flushLists = () => {
@@ -452,20 +525,29 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
       listsGrouped += 1;
       const lis = currentOl
         .map((item) => {
+          const ansAttr = item.dataAnswer ? ` data-answer="${escapeHtmlAttr(item.dataAnswer)}"` : '';
+          const expAttr = item.dataExplain ? ` data-explain="${escapeHtmlAttr(item.dataExplain)}"` : '';
           if (item.subOptions.length > 0) {
             listsGrouped += 1;
             const subLis = item.subOptions
               .map((opt) => `      <li>${formatLineInline(opt)}</li>`)
               .join('\n');
-            return `  <li>\n    ${formatLineInline(item.text)}\n    <ol type="a">\n${subLis}\n    </ol>\n  </li>`;
+            return `  <li${ansAttr}${expAttr}>\n    ${formatLineInline(item.text)}\n    <ol type="a">\n${subLis}\n    </ol>\n  </li>`;
           }
-          return `  <li>${formatLineInline(item.text)}</li>`;
+          return `  <li${ansAttr}${expAttr}>${formatLineInline(item.text)}</li>`;
         })
         .join('\n');
       const openOl = currentOlStart > 1 ? `<ol start="${currentOlStart}">` : '<ol>';
       outputParts.push(`${openOl}\n${lis}\n</ol>`);
       currentOl = null;
       currentOlStart = 1;
+    }
+
+    if (currentUl && currentUl.length > 0) {
+      listsGrouped += 1;
+      const lis = currentUl.map((txt) => `  <li>${formatLineInline(txt)}</li>`).join('\n');
+      outputParts.push(`<ul>\n${lis}\n</ul>`);
+      currentUl = null;
     }
 
     if (currentStandaloneAlphaList && currentStandaloneAlphaList.length > 0) {
@@ -479,6 +561,11 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
   };
 
   for (const tok of tokens) {
+    if (tok.kind === 'list-close') {
+      flushLists();
+      continue;
+    }
+
     if (tok.kind === 'protected') {
       flushLists();
       outputParts.push(tok.raw);
@@ -499,7 +586,42 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
       insideAssessment = false;
     }
 
-    // Check heading first
+    // Check explicit HTML list roles first (already inside <ul>, <ol>, or <ol type="a">)
+    if (tok.htmlListRole === 'ol-a') {
+      const optText = line.replace(/^[a-e]\.\s+/i, '').trim();
+      if (currentOl && currentOl.length > 0) {
+        currentOl[currentOl.length - 1].subOptions.push(optText);
+      } else {
+        if (!currentStandaloneAlphaList) currentStandaloneAlphaList = [];
+        currentStandaloneAlphaList.push(optText);
+      }
+      continue;
+    }
+
+    if (tok.htmlListRole === 'ol') {
+      if (currentUl || currentStandaloneAlphaList) flushLists();
+      const itemText = line.replace(/^\d{1,2}\.\s+/, '').trim();
+      if (!currentOl) {
+        currentOl = [];
+        currentOlStart = tok.htmlListStart || 1;
+      }
+      currentOl.push({
+        text: itemText,
+        subOptions: [],
+        dataAnswer: tok.dataAnswer,
+        dataExplain: tok.dataExplain,
+      });
+      continue;
+    }
+
+    if (tok.htmlListRole === 'ul') {
+      if (currentOl || currentStandaloneAlphaList) flushLists();
+      if (!currentUl) currentUl = [];
+      currentUl.push(line);
+      continue;
+    }
+
+    // Check heading next
     const heading = tok.explicitHeading
       ? { level: tok.explicitHeading, text: line }
       : classifyTextLineAsHeading(line, tok.hadHeadingHint, insideAssessment);
@@ -514,12 +636,17 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
     // Check numbered list item ("1. ...")
     const numMatch = line.match(/^(\d{1,2})\.\s+(.+)$/);
     if (numMatch) {
-      if (currentStandaloneAlphaList) flushLists();
+      if (currentUl || currentStandaloneAlphaList) flushLists();
       if (!currentOl) {
         currentOl = [];
         currentOlStart = Number(numMatch[1]) || 1;
       }
-      currentOl.push({ text: numMatch[2].trim(), subOptions: [] });
+      currentOl.push({
+        text: numMatch[2].trim(),
+        subOptions: [],
+        dataAnswer: tok.dataAnswer,
+        dataExplain: tok.dataExplain,
+      });
       continue;
     }
 
@@ -562,4 +689,113 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
       extractedShortcodes,
     },
   };
+}
+
+export interface StudentArticleAuditIssue {
+  severity: 'warning' | 'info';
+  category: 'svg-layout' | 'content' | 'quiz' | 'ux';
+  message: string;
+}
+
+/**
+ * Audits article HTML from a 10th-grade SMK student's perspective:
+ * checks SVG layout overlaps, typos, misplaced exam questions, redundant diagrams, and interactive quiz readiness.
+ */
+export function auditStudentArticleIssues(
+  html: string,
+  articleTitle = ''
+): StudentArticleAuditIssue[] {
+  const source = String(html || '');
+  if (!source.trim()) return [];
+  const findings: StudentArticleAuditIssue[] = [];
+
+  const plain = decodeHtmlEntitiesBasic(
+    source
+      .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+  ).trim();
+
+  // 1. Check SVG layout defects across all embedded SVGs
+  const svgMatches = source.match(/<svg\b[\s\S]*?<\/svg>/gi) || [];
+  let svgWarningCount = 0;
+  svgMatches.forEach((svgStr, idx) => {
+    const audit = auditTheorySvgQuality(svgStr);
+    if (!audit.ok) {
+      svgWarningCount += audit.warnings.length;
+      audit.warnings.slice(0, 2).forEach((warn) => {
+        findings.push({
+          severity: 'warning',
+          category: 'svg-layout',
+          message: `Diagram SVG #${idx + 1}: ${warn}`,
+        });
+      });
+    }
+  });
+
+  if (svgMatches.length >= 9 && svgWarningCount === 0) {
+    findings.push({
+      severity: 'info',
+      category: 'ux',
+      message: `Terdapat ${svgMatches.length} SVG dalam 1 halaman; pertimbangkan merangkum diagram berulang agar siswa di HP tidak terlalu jauh menggulir.`,
+    });
+  } else if (svgMatches.length >= 9) {
+    findings.push({
+      severity: 'info',
+      category: 'ux',
+      message: `Terdapat ${svgMatches.length} SVG dengan beberapa tumpang-tindih teks; konsolidasi ke 6–7 diagram ringkas membuat belajar di HP jauh lebih nyaman.`,
+    });
+  }
+
+  // 2. Check misplaced flowchart question in K3LH articles
+  const isK3lhTopic = /\bk3lh\b|keselamatan.*kesehatan kerja/i.test(`${articleTitle} ${plain.slice(0, 1200)}`);
+  if (isK3lhTopic && /\bflowchart\b/i.test(plain)) {
+    findings.push({
+      severity: 'warning',
+      category: 'quiz',
+      message: 'Terdeteksi soal/materi "flowchart" yang nyasar di dalam artikel K3LH — membingungkan siswa saat evaluasi bab.',
+    });
+  }
+
+  // 3. Check OCR / textbook wording typos noticed by students
+  const typos: string[] = [];
+  if (/\bintelegen\b/i.test(plain)) typos.push('"intelegen" (seharusnya "intelijen")');
+  if (/\bresiko\b/i.test(plain)) typos.push('"resiko" (seharusnya "risiko")');
+  if (/lupa ingatan\s*\(gila\)/i.test(plain)) typos.push('frasa kasar "lupa ingatan (gila)"');
+  if (/pemakai jalan\b/i.test(plain) && isK3lhTopic) {
+    typos.push('frasa "pemakai jalan" di bab lab/area kerja K3LH');
+  }
+  if (typos.length > 0) {
+    findings.push({
+      severity: 'warning',
+      category: 'content',
+      message: `Ditemukan typo/diksi buku lama: ${typos.join(', ')}.`,
+    });
+  }
+
+  // 4. Check duplicate heading right after hero / title
+  const firstHeading = source.match(/<h[23]\b[^>]*>([\s\S]*?)<\/h[23]>/i);
+  if (firstHeading && articleTitle) {
+    const cleanHead = firstHeading[1].replace(/<[^>]+>/g, '').trim().toLowerCase();
+    if (cleanHead && articleTitle.toLowerCase().includes(cleanHead) && cleanHead.length >= 8) {
+      findings.push({
+        severity: 'info',
+        category: 'ux',
+        message: `Subjudul pembuka "${firstHeading[1].replace(/<[^>]+>/g, '').trim()}" menduplikasi judul utama artikel.`,
+      });
+    }
+  }
+
+  // 5. Check MCQ presence without answer metadata
+  const hasMcq = /<ol[^>]*type=["']a["']/i.test(source);
+  const hasDataAnswer = /\bdata-answer\s*=\s*["'][a-e]["']/i.test(source);
+  if (hasMcq && !hasDataAnswer) {
+    findings.push({
+      severity: 'info',
+      category: 'quiz',
+      message: 'Soal Pilihan Ganda belum memiliki atribut kunci jawaban (data-answer) untuk skor otomatis interaktif di blog.',
+    });
+  }
+
+  return findings;
 }
