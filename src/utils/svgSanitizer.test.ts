@@ -1,14 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitizeTheorySvg, buildBloggerSvgSnippet } from './svgSanitizer.ts';
+import {
+  sanitizeTheorySvg,
+  buildBloggerSvgSnippet,
+  repairBloggerMangledSvgMarkup,
+  detectMangledSvgIssues,
+} from './svgSanitizer.ts';
 
-test('sanitizeTheorySvg strips scripts, event handlers, and normalizes viewBox', () => {
+test('sanitizeTheorySvg strips scripts, event handlers, normalizes viewBox, and emits explicit closing tags', () => {
   const dirty = [
     '```svg',
     '<svg width="1200" height="600" onload="alert(1)" viewBox="0 0 800 360">',
     '  <script>alert("xss")</script>',
     '  <foreignObject><div>bad</div></foreignObject>',
     '  <rect x="20" y="20" width="120" height="60" onclick="evil()" fill="var(--cov-card)" stroke="var(--cov-blue)"/>',
+    '  <circle cx="80" cy="50" r="10" fill="var(--cov-emerald)"/>',
     '  <a href="javascript:alert(1)"><text x="40" y="55" fill="var(--cov-text)">OSI Layer</text></a>',
     '</svg>',
     '```',
@@ -24,6 +30,50 @@ test('sanitizeTheorySvg strips scripts, event handlers, and normalizes viewBox',
   assert.ok(res.svg.includes('xmlns="http://www.w3.org/2000/svg"'));
   assert.ok(res.svg.includes('viewBox="0 0 800 360"'));
   assert.ok(res.svg.includes('var(--cov-text)'));
+  // Explicit closing tags prevent Blogger HTML5 editor from nesting subsequent shapes
+  assert.ok(res.svg.includes('</rect>'));
+  assert.ok(res.svg.includes('</circle>'));
+});
+
+test('sanitizeTheorySvg repairs Blogger-mangled nested SVG leaf shapes and restores camelCase attributes', () => {
+  const mangled = `<svg viewbox="0 0 800 420" preserveaspectratio="xMidYMid meet">
+    <defs><marker id="arr" markerwidth="6" markerheight="6" refx="8" refy="5"><path d="M0 0 L8 5 L0 10 z"></path></marker></defs>
+    <circle cx="180" cy="210" r="150"><rect x="28" y="78" width="332" height="294"><text x="194" y="110">K3LH</text></rect></circle>
+  </svg>`;
+
+  const res = sanitizeTheorySvg(mangled);
+  assert.equal(res.viewBox, '0 0 800 420');
+  assert.ok(res.svg.includes('markerWidth="6"'));
+  assert.ok(res.svg.includes('refX="8"'));
+  // <circle> must be closed BEFORE <rect>, and <rect> closed BEFORE <text>
+  assert.ok(res.svg.includes('<circle cx="180" cy="210" r="150"></circle><rect x="28" y="78" width="332" height="294"></rect><text x="194" y="110">K3LH</text>'));
+});
+
+test('repairBloggerMangledSvgMarkup unwraps filter feGaussianBlur and feMerge cleanly', () => {
+  const mangledFilter =
+    '<filter id="g"><fegaussianblur stddeviation="2"><femerge><femergenode in="a"><femergenode in="b"></femergenode></femergenode></femerge></fegaussianblur></filter>';
+  const repaired = repairBloggerMangledSvgMarkup(mangledFilter);
+  assert.equal(
+    repaired,
+    '<filter id="g"><feGaussianBlur stdDeviation="2"></feGaussianBlur><feMerge><feMergeNode in="a"></feMergeNode><feMergeNode in="b"></feMergeNode></feMerge></filter>'
+  );
+});
+
+test('sanitizeTheorySvg rejects dead SVG containing only escaped sm-auto-svg shortcode', () => {
+  const deadSvg =
+    '<svg viewBox="0 0 800 360">&lt;div class="sm-auto-svg" data-api="https://ais-dev-x.run.app/api/public/auto-svg"&gt;&lt;/div&gt;</svg>';
+  assert.throws(() => sanitizeTheorySvg(deadSvg));
+});
+
+test('detectMangledSvgIssues flags nested shapes, trapped shortcodes, and duplicate heroes', () => {
+  const brokenHtml = `
+    <div class="sm-ai-diagram sm-ai-hero" data-sm-role="hero"><svg viewBox="0 0 800 360"><rect width="10" height="10"><text x="1" y="2">Hi</text></rect></svg></div>
+    <div class="sm-ai-diagram sm-ai-hero" data-sm-role="hero"><svg viewBox="0 0 800 360">&lt;div class="sm-auto-svg" data-api="https://ais-dev-foo/api/public/auto-svg"&gt;&lt;/div&gt;</svg></div>
+  `;
+  const report = detectMangledSvgIssues(brokenHtml);
+  assert.equal(report.mangledNestedSvgCount, 1);
+  assert.equal(report.brokenShortcodeInsideSvgCount, 1);
+  assert.equal(report.duplicateHeroCount, 1);
 });
 
 test('sanitizeTheorySvg throws on empty or non-SVG output', () => {

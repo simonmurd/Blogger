@@ -64,6 +64,7 @@ export const BLOGGER_FULL_XML = `<?xml version="1.0" encoding="UTF-8" ?>
     <meta expr:content='data:blog.pageTitle' name='twitter:description'/>
   </b:if>
   <meta content='#070b14' name='theme-color'/>
+  <meta content='' name='sm-auto-svg-api'/>
   <link href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpolygon fill='%23070b14' stroke='%2338bdf8' stroke-width='2' points='9,2.5 34.5,2.5 37.5,5.5 37.5,31 31,37.5 5.5,37.5 2.5,34.5 2.5,9'/%3E%3Cpath fill='none' stroke='%2322d3ee' stroke-width='3' stroke-linecap='square' d='M27 11.5 H15.5 L12 15 V17.8 L15 20 H25 L28 22.2 V25.5 L24.5 29 H13'/%3E%3Ccircle cx='27' cy='11.5' r='2.2' fill='%2322d3ee'/%3E%3Ccircle cx='13' cy='29' r='2.2' fill='%2338bdf8'/%3E%3C/svg%3E" rel='icon' type='image/svg+xml'/>
 
   <!-- ========================================================
@@ -869,7 +870,9 @@ img {
   margin-bottom: 0;
 }
 
-.post-body .sm-article-subheading {
+.post-body .sm-article-subheading,
+.post-body h2,
+.post-body h3 {
   text-align: left;
   font-family: 'Outfit', 'Plus Jakarta Sans', sans-serif;
   font-size: 17px;
@@ -882,9 +885,26 @@ img {
   line-height: 1.35;
 }
 
+.post-body h3 {
+  font-size: 15.5px;
+  margin: 18px 0 10px;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
 .post-body > ul:not(.act-list),
-.post-body > ol:not(.act-list) {
-  margin: 0 0 16px 22px;
+.post-body > ol:not(.act-list),
+.post-body ul:not(.act-list),
+.post-body ol:not(.act-list) {
+  margin: 0 0 14px 22px;
+  padding-left: 4px;
+}
+
+.post-body ol ol,
+.post-body ul ul {
+  margin-top: 6px;
+  margin-bottom: 10px;
+  margin-left: 20px;
 }
 
 .post-body ul:not(.act-list) li,
@@ -894,6 +914,10 @@ img {
   line-height: 1.78;
   margin-bottom: 6px;
   color: var(--text-prose);
+}
+
+.sm-auto-svg {
+  display: none !important;
 }
 
 .post-body .gs-deck,
@@ -2849,8 +2873,19 @@ pre {
 :root[data-theme='dark'] .post-body [style*='color:black'],
 :root[data-theme='dark'] .post-body [style*='color:#000'],
 :root[data-theme='dark'] .post-body [style*='color: #000'],
-:root[data-theme='dark'] .post-body [style*='rgb(0, 0, 0)'] {
-  color: var(--text-main) !important;
+:root[data-theme='dark'] .post-body [style*='color:#222'],
+:root[data-theme='dark'] .post-body [style*='color: #222'],
+:root[data-theme='dark'] .post-body [style*='rgb(0, 0, 0)'],
+:root[data-theme='dark'] .post-body [style*='rgb(34, 34, 34)'] {
+  color: var(--text-prose) !important;
+}
+
+.post-body [style*='background-color: white'],
+.post-body [style*='background-color:white'],
+.post-body [style*='background-color: #fff'],
+.post-body [style*='background-color:#fff'],
+.post-body [style*='rgb(255, 255, 255)'] {
+  background-color: transparent !important;
 }
 
 .google-auto-placed,
@@ -5315,32 +5350,151 @@ ins.adsbygoogle iframe {
       return renderBp(matched.bp);
     }
 
+    function hideLegacyMediaNode(imgEl) {
+      if (!imgEl || !imgEl.classList) return;
+      var holder = imgEl.closest ? imgEl.closest('.separator, figure, p, div') : null;
+      if (holder && holder.id !== undefined && !holder.classList.contains('post-body')) {
+        var holderTxt = (holder.textContent || '').replace(/[\\u200B-\\u200D\\uFEFF\\s]+/g, '');
+        var otherImgs = holder.querySelectorAll('img');
+        var visibleImgs = 0;
+        otherImgs.forEach(function(im) {
+          if (im !== imgEl && !im.classList.contains('sm-replaced-legacy-hero')) visibleImgs++;
+        });
+        if (holderTxt.length <= 30 && visibleImgs === 0 && !holder.querySelector('table, iframe, pre, .act-deck, .gs-deck, .sm-ai-diagram')) {
+          holder.classList.add('sm-replaced-legacy-hero');
+          return;
+        }
+      }
+      imgEl.classList.add('sm-replaced-legacy-hero');
+    }
+
     function suppressLeadingLegacyHero(postBody) {
       if (!postBody) return;
-      var firstImg = postBody.querySelector('img');
+      var imgs = postBody.querySelectorAll('img');
+      var firstImg = null;
+      for (var i = 0; i < imgs.length; i++) {
+        var candidate = imgs[i];
+        if (!candidate.closest || !candidate.closest('.act-deck, .gs-deck, .code-frame, table, .sm-ai-diagram')) {
+          firstImg = candidate;
+          break;
+        }
+      }
       if (!firstImg) return;
-      if (firstImg.closest && firstImg.closest('.act-deck, .gs-deck, .code-frame, table')) return;
 
       var beforeLen = 0;
       try {
-        var r = document.createRange();
-        r.setStart(postBody, 0);
-        r.setEndBefore(firstImg);
-        beforeLen = (r.toString() || '').replace(/[\\u200B-\\u200D\\uFEFF\\s]+/g, '').length;
+        var walker = document.createTreeWalker(postBody, NodeFilter.SHOW_TEXT, null, false);
+        var tNode;
+        while ((tNode = walker.nextNode())) {
+          var pos = firstImg.compareDocumentPosition(tNode);
+          if ((pos & 2) === 0) break; // stop once past firstImg (DOCUMENT_POSITION_PRECEDING = 2)
+          var pEl = tNode.parentElement;
+          if (pEl && pEl.closest && pEl.closest('.sm-ai-diagram, .sm-ai-caption, .post-cover-visual, .sm-auto-svg, script, style')) {
+            continue;
+          }
+          beforeLen += (tNode.nodeValue || '').replace(/[\\u200B-\\u200D\\uFEFF\\s]+/g, '').length;
+          if (beforeLen > 40) break;
+        }
       } catch (errR) {
         beforeLen = 999;
       }
 
-      if (beforeLen <= 25) {
-        var holder = firstImg.closest ? firstImg.closest('.separator, figure, p, div') : null;
-        if (holder && holder !== postBody) {
-          var holderTxt = (holder.textContent || '').replace(/[\\u200B-\\u200D\\uFEFF\\s]+/g, '');
-          if (holderTxt.length <= 30 && !holder.querySelector('table, iframe, pre, .act-deck, .gs-deck')) {
-            holder.classList.add('sm-replaced-legacy-hero');
+      if (beforeLen <= 30) {
+        hideLegacyMediaNode(firstImg);
+      }
+    }
+
+    function repairMangledPostSvgs(postBody) {
+      if (!postBody || !postBody.querySelectorAll) return;
+
+      // 1. Rescue any sm-auto-svg shortcode accidentally pasted inside <svg> by Blogger editor
+      postBody.querySelectorAll('.sm-ai-diagram').forEach(function(diag) {
+        var svgEl = diag.querySelector('svg');
+        if (!svgEl) return;
+        var svgTxt = svgEl.textContent || '';
+        if (svgTxt.indexOf('sm-auto-svg') !== -1) {
+          var apiM = svgTxt.match(/data-api\\s*=\\s*["']([^"']+)["']/i);
+          var scopeM = svgTxt.match(/data-scope\\s*=\\s*["']([^"']+)["']/i);
+          if (apiM && apiM[1] && !postBody.querySelector('.sm-auto-svg')) {
+            var realMarker = document.createElement('div');
+            realMarker.className = 'sm-auto-svg';
+            realMarker.setAttribute('data-api', apiM[1].replace(/:\\/\\/ais-dev-/i, '://ais-pre-'));
+            realMarker.setAttribute('data-scope', scopeM && scopeM[1] ? scopeM[1] : 'replace-consolidated');
+            realMarker.setAttribute('data-clean-prose', 'true');
+            postBody.appendChild(realMarker);
+          }
+          var hasShapes = !!svgEl.querySelector('rect, circle, ellipse, line, path, polygon, polyline');
+          if (!hasShapes && diag.parentNode) {
+            diag.parentNode.removeChild(diag);
             return;
           }
+          Array.prototype.slice.call(svgEl.childNodes).forEach(function(ch) {
+            if (ch.nodeType === 3 && (ch.nodeValue || '').indexOf('sm-auto-svg') !== -1) {
+              svgEl.removeChild(ch);
+            }
+          });
         }
-        firstImg.classList.add('sm-replaced-legacy-hero');
+      });
+
+      // 2. Unwrap Blogger HTML5-nested leaf SVG shapes (<rect><text>...</text></rect>)
+      var leafTagMap = {
+        rect: true,
+        circle: true,
+        ellipse: true,
+        line: true,
+        path: true,
+        polygon: true,
+        polyline: true,
+        stop: true,
+        fegaussianblur: true,
+        femergenode: true,
+        use: true
+      };
+      var leafAllowedMap = {
+        title: true,
+        desc: true,
+        animate: true,
+        animatetransform: true,
+        animatemotion: true,
+        set: true
+      };
+
+      postBody.querySelectorAll('.sm-ai-diagram svg').forEach(function(svgEl) {
+        var changed = true;
+        var guard = 0;
+        while (changed && guard < 1500) {
+          changed = false;
+          guard++;
+          var allNodes = svgEl.querySelectorAll('*');
+          for (var i = 0; i < allNodes.length; i++) {
+            var node = allNodes[i];
+            var tag = (node.nodeName || '').toLowerCase();
+            if (!leafTagMap[tag]) continue;
+            var parent = node.parentNode;
+            if (!parent) continue;
+            var kids = Array.prototype.slice.call(node.childNodes);
+            for (var k = kids.length - 1; k >= 0; k--) {
+              var kid = kids[k];
+              if (kid.nodeType === 1) {
+                var kidTag = (kid.nodeName || '').toLowerCase();
+                if (!leafAllowedMap[kidTag]) {
+                  parent.insertBefore(kid, node.nextSibling);
+                  changed = true;
+                }
+              } else if (kid.nodeType === 3 && /\\S/.test(kid.nodeValue || '')) {
+                parent.insertBefore(kid, node.nextSibling);
+                changed = true;
+              }
+            }
+            if (changed) break;
+          }
+        }
+      });
+
+      // 3. Hide duplicate hero diagrams inside post body
+      var heroDiags = postBody.querySelectorAll('.sm-ai-diagram[data-sm-role="hero"]');
+      for (var h = 1; h < heroDiags.length; h++) {
+        heroDiags[h].classList.add('sm-replaced-legacy-hero');
       }
     }
 
@@ -5355,11 +5509,12 @@ ins.adsbygoogle iframe {
         }
         var postBody = post.querySelector('.post-body');
         if (postBody) {
+          repairMangledPostSvgs(postBody);
           suppressLeadingLegacyHero(postBody);
         }
         if (post.querySelector('.post-cover-visual')) return;
 
-        var aiHeroWrap = postBody ? postBody.querySelector('.sm-ai-diagram[data-sm-role="hero"]') : null;
+        var aiHeroWrap = postBody ? postBody.querySelector('.sm-ai-diagram[data-sm-role="hero"]:not(.sm-replaced-legacy-hero)') : null;
         var aiHeroSvg = aiHeroWrap ? aiHeroWrap.querySelector('svg') : null;
 
         var cat = post.querySelector('.post-category-text');
@@ -5373,7 +5528,9 @@ ins.adsbygoogle iframe {
         if (isFocus && aiHeroWrap && aiHeroSvg) {
           cover.className = 'post-cover-visual is-article-hero has-ai-svg';
           cover.appendChild(aiHeroSvg.cloneNode(true));
-          aiHeroWrap.classList.add('sm-replaced-legacy-hero');
+          postBody.querySelectorAll('.sm-ai-diagram[data-sm-role="hero"]').forEach(function(hWrap) {
+            hWrap.classList.add('sm-replaced-legacy-hero');
+          });
         } else {
           cover.className = isFocus ? 'post-cover-visual is-article-hero' : 'post-cover-visual';
           cover.innerHTML = buildTopicSvg(titleStr, bodyStr, labelStr);
@@ -5390,20 +5547,86 @@ ins.adsbygoogle iframe {
       });
     }
 
-    function formatArticleProse() {
-      document.querySelectorAll('.post-body').forEach(function(body) {
-        // 1. Bersihkan zero-width space (\\u200B / \\uFEFF) di luar blok kode/widget
+    function cleanLegacyInlineProseStyles(body) {
+      if (!body || !body.querySelectorAll) return;
+      var styledNodes = body.querySelectorAll('[style]');
+      styledNodes.forEach(function(el) {
+        if (!el || !el.style) return;
+        if (el.closest && el.closest('.gs-deck, .act-deck, .code-frame, .gs-post-table-wrap, .sm-ai-diagram, .google-auto-placed, ins, pre, code, table')) {
+          return;
+        }
+        if (el.classList && (el.classList.contains('post-cover-visual') || el.classList.contains('sm-ai-diagram'))) {
+          return;
+        }
+        el.style.removeProperty('background-color');
+        el.style.removeProperty('background');
+        el.style.removeProperty('font-family');
+        var col = (el.style.color || '').replace(/\\s+/g, '').toLowerCase();
+        if (
+          col === '#222' ||
+          col === '#222222' ||
+          col === '#333' ||
+          col === '#333333' ||
+          col === '#000' ||
+          col === '#000000' ||
+          col === 'black' ||
+          col === '#ffa400' ||
+          col === 'rgb(34,34,34)' ||
+          col === 'rgb(0,0,0)'
+        ) {
+          el.style.removeProperty('color');
+        }
+        if (el.tagName === 'SPAN' || el.tagName === 'FONT') {
+          el.style.removeProperty('font-size');
+        }
+      });
+    }
+
+    function isLegacySectionHeadingText(rawText) {
+      if (!rawText || rawText.length < 3 || rawText.length > 82) return false;
+      if (/https?:\\/\\//i.test(rawText)) return false;
+      if (/^[a-e]\\.\\s+/i.test(rawText) && rawText.charAt(0) === rawText.charAt(0).toLowerCase()) return false;
+
+      if (
+        rawText === rawText.toUpperCase() &&
+        /[A-Z]{3,}/.test(rawText) &&
+        !/[.,;!?]$/.test(rawText)
+      ) {
+        return true;
+      }
+
+      if (/^(?:Pendahuluan|Rangkuman|Ringkasan|Kesimpulan|Zona Aktivitas|Evaluasi|Ulangan Akhir Bab(?:\\s+\\d+)?|Uji Kompetensi(?:\\s+\\d+)?)$/i.test(rawText)) {
+        return true;
+      }
+
+      if (/^(?:\\([A-Z]\\)|[A-Z]\\.)\\s+[A-Z0-9]/.test(rawText) && !/[.!?]$/.test(rawText)) {
+        return true;
+      }
+
+      if (/^\\d+\\.\\s+[A-Z][^.!?]{2,65}$/.test(rawText) && rawText.length <= 68) {
+        return true;
+      }
+
+      return false;
+    }
+
+    function formatArticleProse(targetBody) {
+      var listBodies = targetBody ? [targetBody] : document.querySelectorAll('.post-body');
+      listBodies.forEach(function(body) {
+        // 1. Bersihkan zero-width space (\\u200B / \\uFEFF) & style inline legacy di luar blok kode/widget
         try {
           var walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, null, false);
           var tNode;
           while ((tNode = walker.nextNode())) {
             var pEl = tNode.parentElement;
-            if (pEl && pEl.closest && pEl.closest('pre, code, .code-frame, .gs-deck, .act-deck')) continue;
+            if (pEl && pEl.closest && pEl.closest('pre, code, .code-frame, .gs-deck, .act-deck, .sm-ai-diagram')) continue;
             if (/[\\u200B\\uFEFF]/.test(tNode.nodeValue || '')) {
               tNode.nodeValue = tNode.nodeValue.replace(/[\\u200B\\uFEFF]+/g, '');
             }
           }
         } catch (errWalk) {}
+
+        cleanLegacyInlineProseStyles(body);
 
         // 2. Rapikan blok spasi kosong di bagian paling awal artikel setelah legacy hero disembunyikan
         var kids = body.children;
@@ -5418,11 +5641,11 @@ ins.adsbygoogle iframe {
           }
         }
 
-        // 3. Terapkan rata kanan-kiri (justify) untuk paragraf & deteksi subjudul bagian (mis. PENDAHULUAN)
+        // 3. Terapkan rata kanan-kiri (justify) untuk paragraf & deteksi subjudul bagian (mis. PENDAHULUAN, (B) ...)
         var blocks = body.querySelectorAll('p, div');
         blocks.forEach(function(el) {
           if (!el || !el.classList) return;
-          if (el.classList.contains('sm-replaced-legacy-hero') || el.classList.contains('sm-empty-spacer') || el.classList.contains('post-cover-visual') || el.classList.contains('sm-ai-diagram') || el.classList.contains('sm-ai-caption')) return;
+          if (el.classList.contains('sm-replaced-legacy-hero') || el.classList.contains('sm-empty-spacer') || el.classList.contains('post-cover-visual') || el.classList.contains('sm-ai-diagram') || el.classList.contains('sm-ai-caption') || el.classList.contains('sm-auto-svg')) return;
           if (el.closest && el.closest('.gs-deck, .act-deck, .code-frame, .gs-post-table-wrap, .sm-ai-diagram, .google-anno-skip, .google-auto-placed, ins, pre, table, blockquote, form')) return;
 
           // Lewati wrapper luar yang masih memuat sub-blok paragraf/tabel/deck
@@ -5438,16 +5661,12 @@ ins.adsbygoogle iframe {
             return;
           }
 
-          var isAllCapsHeading =
-            rawText.length >= 3 &&
-            rawText.length <= 52 &&
-            rawText === rawText.toUpperCase() &&
-            /[A-Z]{3,}/.test(rawText) &&
-            !/[.,;!?]$/.test(rawText) &&
-            !/https?:\\/\\//i.test(rawText);
-
-          if (isAllCapsHeading || (el.classList.contains('separator') && rawText.length >= 3 && rawText.length <= 52 && !/https?:\\/\\//i.test(rawText))) {
+          if (isLegacySectionHeadingText(rawText) || (el.classList.contains('separator') && rawText.length >= 3 && rawText.length <= 52 && !/https?:\\/\\//i.test(rawText))) {
+            el.classList.remove('sm-prose-p');
             el.classList.add('sm-article-subheading');
+            if (/^\\(([A-Z])\\)\\s+/.test(rawText) && !el.querySelector('img, a, iframe')) {
+              el.textContent = rawText.replace(/^\\(([A-Z])\\)\\s+/, '$1. ');
+            }
             return;
           }
 
@@ -6441,12 +6660,201 @@ ins.adsbygoogle iframe {
       });
     }
 
+    function parseSafeAutoSvg(svgStr) {
+      if (!svgStr || typeof DOMParser === 'undefined') return null;
+      try {
+        var doc = new DOMParser().parseFromString(svgStr, 'image/svg+xml');
+        if (doc.querySelector('parsererror')) return null;
+        var root = doc.documentElement;
+        if (!root || root.nodeName.toLowerCase() !== 'svg') return null;
+        root.querySelectorAll('script, foreignObject, iframe, object, embed').forEach(function(bad) {
+          if (bad.parentNode) bad.parentNode.removeChild(bad);
+        });
+        var allEls = root.querySelectorAll('*');
+        allEls.forEach(function(node) {
+          if (!node.attributes) return;
+          for (var i = node.attributes.length - 1; i >= 0; i--) {
+            var attrName = node.attributes[i].name.toLowerCase();
+            if (attrName.indexOf('on') === 0) {
+              node.removeAttribute(node.attributes[i].name);
+            }
+          }
+        });
+        return document.importNode(root, true);
+      } catch (errSvg) {
+        return null;
+      }
+    }
+
+    function applyAutoSvgPayload(post, postBody, payload) {
+      if (!post || !postBody || !payload || !Array.isArray(payload.replacements) || !payload.replacements.length) return;
+      if (postBody.getAttribute('data-sm-auto-svg-done') === '1') return;
+      postBody.setAttribute('data-sm-auto-svg-done', '1');
+
+      var legacyImgs = [];
+      postBody.querySelectorAll('img').forEach(function(im) {
+        if (im.closest && im.closest('.act-deck, .gs-deck, .code-frame, .sm-ai-diagram, table')) return;
+        legacyImgs.push(im);
+      });
+
+      var heroCover = post.querySelector('.post-cover-visual');
+      var insertedCount = 0;
+
+      payload.replacements.forEach(function(item) {
+        if (!item || !item.svg) return;
+        var svgNode = parseSafeAutoSvg(item.svg);
+        if (!svgNode) return;
+
+        var indices = Array.isArray(item.replaceImageIndices) ? item.replaceImageIndices : [];
+
+        if (item.placement === 'hero') {
+          if (heroCover) {
+            heroCover.className = 'post-cover-visual is-article-hero has-ai-svg';
+            heroCover.replaceChildren(svgNode);
+          } else {
+            var heroFig = document.createElement('figure');
+            heroFig.className = 'sm-ai-diagram sm-ai-hero';
+            heroFig.setAttribute('data-sm-role', 'hero');
+            heroFig.setAttribute('aria-label', item.diagramTitle || 'Diagram Hero');
+            heroFig.appendChild(svgNode);
+            postBody.insertBefore(heroFig, postBody.firstChild);
+          }
+
+          if (payload.removeHeroImage && legacyImgs[0]) {
+            hideLegacyMediaNode(legacyImgs[0]);
+          }
+          indices.forEach(function(n) {
+            var targetImg = legacyImgs[n - 1];
+            if (targetImg) hideLegacyMediaNode(targetImg);
+          });
+          insertedCount++;
+          return;
+        }
+
+        var fig = document.createElement('figure');
+        fig.className = 'sm-ai-diagram sm-ai-inline';
+        fig.setAttribute('data-sm-role', 'inline');
+        fig.setAttribute('aria-label', item.diagramTitle || 'Diagram Konsep');
+        fig.appendChild(svgNode);
+        if (item.caption) {
+          var cap = document.createElement('figcaption');
+          cap.className = 'sm-ai-caption';
+          cap.textContent = item.caption;
+          fig.appendChild(cap);
+        }
+
+        var anchorNode = null;
+        for (var j = 0; j < indices.length; j++) {
+          var candImg = legacyImgs[indices[j] - 1];
+          if (candImg) {
+            var sepWrap = candImg.closest ? candImg.closest('.separator, figure, p') : null;
+            anchorNode = sepWrap && sepWrap.parentNode === postBody ? sepWrap : candImg;
+            break;
+          }
+        }
+
+        if (anchorNode && anchorNode.parentNode) {
+          anchorNode.parentNode.insertBefore(fig, anchorNode);
+        } else if (item.insertAfterHint) {
+          var needle = item.insertAfterHint.replace(/\\s+/g, ' ').trim().toLowerCase().slice(0, 26);
+          var candidateBlocks = postBody.querySelectorAll('h2, h3, .sm-article-subheading, p, div');
+          var matchedBlock = null;
+          candidateBlocks.forEach(function(blk) {
+            if (matchedBlock) return;
+            if (blk.closest && blk.closest('.sm-ai-diagram, .act-deck, .gs-deck')) return;
+            var txt = (blk.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            if (needle && txt.indexOf(needle) !== -1) matchedBlock = blk;
+          });
+          if (matchedBlock && matchedBlock.parentNode) {
+            matchedBlock.parentNode.insertBefore(fig, matchedBlock.nextSibling);
+          } else {
+            postBody.appendChild(fig);
+          }
+        } else {
+          postBody.appendChild(fig);
+        }
+
+        indices.forEach(function(n) {
+          var targetImg = legacyImgs[n - 1];
+          if (targetImg) hideLegacyMediaNode(targetImg);
+        });
+        insertedCount++;
+      });
+
+      if (insertedCount > 0) {
+        suppressLeadingLegacyHero(postBody);
+        formatArticleProse(postBody);
+      }
+    }
+
+    function initAutoSvgEngine() {
+      var cw = document.getElementById('content-wrapper');
+      var isFocus = cw && cw.classList.contains('single-focus-mode');
+      var metaEl = document.querySelector('meta[name="sm-auto-svg-api"]');
+      var metaApi = metaEl ? (metaEl.getAttribute('content') || '').trim() : '';
+
+      document.querySelectorAll('.posts-feed-grid .post').forEach(function(post) {
+        var postBody = post.querySelector('.post-body');
+        if (!postBody) return;
+        var marker = postBody.querySelector('.sm-auto-svg');
+        if (!marker && !isFocus) return;
+        if (!marker && !metaApi) return;
+
+        var apiUrl = ((marker ? marker.getAttribute('data-api') : '') || metaApi || '').trim().replace(/:\\/\\/ais-dev-/i, '://ais-pre-');
+        if (!apiUrl || !/^https?:\\/\\//i.test(apiUrl) || apiUrl.indexOf('URL_SERVER') !== -1) return;
+
+        var scope = ((marker ? marker.getAttribute('data-scope') : '') || 'replace-consolidated').trim();
+        var cleanProseAttr = marker ? marker.getAttribute('data-clean-prose') : 'true';
+        if (cleanProseAttr !== 'false') {
+          formatArticleProse(postBody);
+        }
+
+        var rawHref = (window.location && window.location.href ? window.location.href : '').split('#')[0].split('?')[0];
+        if (!rawHref) return;
+
+        var storageKey = 'sm_auto_svg_v1_' + scope + '_' + rawHref;
+        try {
+          var cachedStr = window.localStorage ? window.localStorage.getItem(storageKey) : null;
+          if (cachedStr) {
+            var cachedObj = JSON.parse(cachedStr);
+            if (cachedObj && cachedObj.savedAt && (Date.now() - cachedObj.savedAt) < 604800000 && Array.isArray(cachedObj.replacements) && cachedObj.replacements.length) {
+              applyAutoSvgPayload(post, postBody, cachedObj);
+              return;
+            }
+          }
+        } catch (errLsRead) {}
+
+        if (typeof fetch !== 'function') return;
+        fetch(apiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ postUrl: rawHref, scope: scope })
+        })
+          .then(function(resp) { return resp.ok ? resp.json() : null; })
+          .then(function(data) {
+            if (!data || !data.ok || !Array.isArray(data.replacements) || !data.replacements.length) return;
+            try {
+              if (window.localStorage) {
+                window.localStorage.setItem(storageKey, JSON.stringify({
+                  savedAt: Date.now(),
+                  removeHeroImage: Boolean(data.removeHeroImage),
+                  replacements: data.replacements
+                }));
+              }
+            } catch (errLsWrite) {}
+            applyAutoSvgPayload(post, postBody, data);
+          })
+          .catch(function() {});
+      });
+    }
+
     markActiveNavLink();
     initCmdSearchModal();
     upgradePostGoogleSheets();
     upgradePostActivities();
     upgradeFeedBentoCards();
     formatArticleProse();
+    initAutoSvgEngine();
     enhanceArticleExperience();
 
     // Remove stray inline AdSense auto-annotation chips inside article prose/cards without touching real ad slots
