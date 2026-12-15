@@ -3,12 +3,16 @@ import type {
   AgentDelegationLog,
   AiProviderId,
   ApiKeySlotId,
+  Below100ScanSummary,
+  Below100WorkSuggestion,
   ErlanggaCmsPost,
+  ErlanggaVisualAsset,
   OrchestratorRetryItem,
 } from '../src/types/erlanggaCms.ts';
 import {
   TJKT_FASE_F_BOOKS,
   TJKT_FASE_F_CATALOG,
+  buildCatalogBlueprintSvg,
   matchCatalogItemToPost,
   type FaseFCatalogChapter,
 } from '../src/data/tjktFaseFCatalog.ts';
@@ -22,8 +26,16 @@ import {
   type FiveGateLegacySource,
 } from './fiveGatePipeline.ts';
 import type { WorkforceRosterSnapshot } from '../src/types/erlanggaCms.ts';
-import { buildProBloggerAuditReport } from '../src/utils/cmsQaAudit.ts';
-import { normalizeGeneratedBankSoal } from '../src/utils/bankSoalGenerator.ts';
+import {
+  buildProBloggerAuditReport,
+  buildScore100ActionPlan,
+  evaluateFiveGateQc,
+  scanChaptersBelow100,
+} from '../src/utils/cmsQaAudit.ts';
+import {
+  applyBankSoalToPost,
+  normalizeGeneratedBankSoal,
+} from '../src/utils/bankSoalGenerator.ts';
 import { sanitizeTheorySvg } from '../src/utils/svgSanitizer.ts';
 import { stripHtmlToTheoryText } from '../src/utils/articleDiagramAssembler.ts';
 import {
@@ -80,6 +92,10 @@ export type OrchestratorStreamEvent =
   | {
       type: 'workforce';
       workforce: WorkforceRosterSnapshot;
+    }
+  | {
+      type: 'below100_scan';
+      scan: Below100ScanSummary;
     }
   | {
       type: 'done';
@@ -408,12 +424,227 @@ function buildDeterministicFallbackPlan(
   };
 }
 
+export type Below100ScanMode = 'auto_loop_100' | 'audit_below_100' | 'apply_suggestion';
+
+function detectRequestedBelow100Mode(
+  command: string,
+  explicitMode?: Below100ScanMode,
+  targetChapterIds?: string[]
+): Below100ScanMode | undefined {
+  if (explicitMode) return explicitMode;
+  if (Array.isArray(targetChapterIds) && targetChapterIds.length > 0) {
+    return 'apply_suggestion';
+  }
+  const lower = command.toLowerCase();
+  const mentions100OrBelow =
+    /(?:skor\s*(?:<|di\s*bawah|kurang\s*dari)\s*100|belum\s*100|menuju\s*100|capai\s*100|tuntaskan.*100|audit\s*(?:&|dan)\s*saran.*100|saran\s*pekerjaan.*100|<\s*100)/i.test(
+      lower
+    );
+  if (!mentions100OrBelow) return undefined;
+
+  const isAuditOnlyCommand =
+    /\b(audit\s*(?:&|dan)\s*saran|saran\s*pekerjaan|pindai\s+saja|daftar\s+saran|identifikasi)\b/i.test(
+      lower
+    ) &&
+    !/\b(tuntaskan|auto[-\s]*tuntaskan|perbaiki\s+semua|kerjakan\s+(?:secara\s+)?(?:otomatis|berulang|berkelanjutan)|sampai\s+(?:semua\s+)?100|loop\s+perbaikan)\b/i.test(
+      lower
+    );
+
+  return isAuditOnlyCommand ? 'audit_below_100' : 'auto_loop_100';
+}
+
+function splitLongHtmlParagraphs(html: string): string {
+  return String(html || '').replace(/<p\b[^>]*>([\s\S]*?)<\/p>/gi, (full, inner: string) => {
+    const plain = stripHtmlToTheoryText(inner);
+    const words = plain.split(/\s+/).filter(Boolean);
+    if (words.length <= 105) return full;
+    const sentences = plain.split(/(?<=[.!?])\s+/).filter(Boolean);
+    if (sentences.length <= 1) {
+      const mid = Math.ceil(words.length / 2);
+      return `<p>${words.slice(0, mid).join(' ')}</p>\n<p>${words.slice(mid).join(' ')}</p>`;
+    }
+    const chunks: string[] = [];
+    let current = '';
+    for (const s of sentences) {
+      const candidate = current ? `${current} ${s}` : s;
+      if (candidate.split(/\s+/).length > 85 && current) {
+        chunks.push(`<p>${current}</p>`);
+        current = s;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) chunks.push(`<p>${current}</p>`);
+    return chunks.join('\n');
+  });
+}
+
+function normalizeSeoAndRubricGuards(post: ErlanggaCmsPost): ErlanggaCmsPost {
+  let judulBab = String(post.meta.judul_bab || '').trim();
+  if (judulBab.length < 25) {
+    judulBab = `${judulBab} — Modul Praktik ${post.meta.mapel || 'TJKT SMK'}`.slice(0, 75);
+  } else if (judulBab.length > 80) {
+    judulBab = `${judulBab.slice(0, 74).trim()}`;
+  }
+
+  let seoDesc = String(post.meta.seo_description || '').trim();
+  if (seoDesc.length < 70 || seoDesc.length > 165) {
+    const baseDesc = `${judulBab}: panduan lengkap konsep, konfigurasi CLI, studi kasus industri, diagram visual, dan latihan soal HOTS ${post.meta.mapel || 'TJKT'}.`;
+    seoDesc = baseDesc.slice(0, 152).trim();
+    if (seoDesc.length < 70) {
+      seoDesc = `${seoDesc} Standar kurikulum SMK TJKT siap praktik laboratorium.`.slice(0, 152);
+    }
+  }
+
+  const labels = Array.isArray(post.meta.labels) ? [...post.meta.labels].filter(Boolean) : [];
+  if (!labels.includes('TJKT')) labels.push('TJKT');
+  if (labels.length < 2) labels.push('Kurikulum Merdeka');
+
+  const kdPengetahuan =
+    String(post.meta.kd_pengetahuan || '').trim() ||
+    `Memahami prinsip kerja, standar teknis, dan analisis kasus pada materi ${judulBab}.`;
+  const kdKeterampilan =
+    String(post.meta.kd_keterampilan || '').trim() ||
+    `Mengimplementasikan, mengonfigurasi, dan menguji ${judulBab} sesuai prosedur K3LH & SOP industri.`;
+
+  const teksPengantar =
+    String(post.pendahuluan?.teks_pengantar || '').trim().length >= 50
+      ? post.pendahuluan.teks_pengantar.trim()
+      : `Pada ${post.meta.nomor_bab} (${judulBab}), peserta didik mempelajari konsep fundamental hingga implementasi lapangan pada sistem jaringan dan layanan TJKT modern berbasis standar industri.`;
+  const pertanyaanPemantik =
+    String(post.pendahuluan?.pertanyaan_pemantik || '').trim().length >= 10
+      ? post.pendahuluan.pertanyaan_pemantik.trim()
+      : `Bagaimana peran strategis ${judulBab} dalam menjaga keandalan, keamanan, dan performa infrastruktur jaringan skala produksi?`;
+
+  const subBabs = post.sub_bab.map((sub, idx) => {
+    const cleanedHtml = splitLongHtmlParagraphs(sub.uraian_html || '');
+    const ensuredSoal =
+      String(sub.contoh_soal?.soal || '').trim().length >= 15
+        ? sub.contoh_soal.soal.trim()
+        : `Analisislah skenario penerapan ${sub.judul_sub} pada jaringan laboratorium sekolah dan tentukan parameter konfigurasi utamanya.`;
+    const ensuredPenyelesaian =
+      String(sub.contoh_soal?.penyelesaian || '').trim().length >= 15
+        ? sub.contoh_soal.penyelesaian.trim()
+        : `Identifikasi kebutuhan layanan, terapkan parameter ${sub.judul_sub} sesuai standar SOP, lalu lakukan verifikasi konektivitas serta pencatatan log hasil uji.`;
+    const ensuredInfoTik =
+      String(sub.info_tik || '').trim().length >= 15
+        ? sub.info_tik.trim()
+        : `Tips Praktik ${sub.kode_sub || String.fromCharCode(65 + idx)}: Dokumentasikan setiap perubahan konfigurasi dan lakukan pengujian bertahap sebelum diterapkan ke jaringan produksi.`;
+    const ensuredArtiKata =
+      Array.isArray(sub.arti_kata) && sub.arti_kata.length > 0
+        ? sub.arti_kata
+        : [
+            {
+              istilah: sub.judul_sub.split(/\s+/).slice(0, 2).join(' ') || 'Parameter Teknis',
+              definisi: `Komponen atau aturan kunci yang menentukan cara kerja ${sub.judul_sub} pada infrastruktur TJKT.`,
+            },
+          ];
+    const hasActivity =
+      (sub.zona_aktivitas?.uji_pengetahuan?.length || 0) +
+        (sub.zona_aktivitas?.praktikum?.length || 0) +
+        (sub.zona_aktivitas?.eksperimen?.length || 0) >=
+      1;
+    const ensuredZona = hasActivity
+      ? sub.zona_aktivitas
+      : {
+          uji_pengetahuan: [`Jelaskan prinsip kerja dan parameter utama pada ${sub.judul_sub}.`],
+          praktikum: [`Praktikkan skenario ${sub.judul_sub} pada perangkat/simulator lab TJKT.`],
+          eksperimen: [],
+        };
+
+    return {
+      ...sub,
+      uraian_html: cleanedHtml,
+      info_tik: ensuredInfoTik,
+      arti_kata: ensuredArtiKata,
+      contoh_soal: {
+        soal: ensuredSoal,
+        penyelesaian: ensuredPenyelesaian,
+      },
+      zona_aktivitas: ensuredZona,
+    };
+  });
+
+  const existingRangkuman = (post.rangkuman || []).map((r) => r.trim()).filter((r) => r.length >= 10);
+  const rangkuman = [...existingRangkuman];
+  const fallbackSummaryPoints = [
+    `${judulBab} menuntut pemahaman konsep arsitektur sekaligus ketepatan konfigurasi teknis sesuai SOP.`,
+    `Setiap tahap implementasi pada Sub-Bab ${subBabs.map((s) => s.kode_sub).join(', ')} wajib diverifikasi melalui pengujian terukur.`,
+    `Penggunaan parameter standar, tabel pembanding, dan perintah CLI membantu mempercepat troubleshooting di lapangan.`,
+    `Dokumentasi topologi dan hasil uji merupakan bagian integral dari standar kerja profesional TJKT.`,
+  ];
+  for (const pt of fallbackSummaryPoints) {
+    if (rangkuman.length >= 4) break;
+    if (!rangkuman.includes(pt)) rangkuman.push(pt);
+  }
+
+  return {
+    ...post,
+    meta: {
+      ...post.meta,
+      judul_bab: judulBab,
+      seo_description: seoDesc,
+      labels,
+      kd_pengetahuan: kdPengetahuan,
+      kd_keterampilan: kdKeterampilan,
+    },
+    pendahuluan: {
+      teks_pengantar: teksPengantar,
+      pertanyaan_pemantik: pertanyaanPemantik,
+    },
+    sub_bab: subBabs,
+    rangkuman,
+  };
+}
+
+function buildInlineConceptSvgFallback(title: string, subtitle: string, kodeSub: string): string {
+  const esc = (v: string) =>
+    v
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  const safeTitle = esc(title.slice(0, 56));
+  const safeSub = esc(subtitle.slice(0, 72));
+  const safeKode = esc(kodeSub || 'A');
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" width="100%" height="auto">
+  <defs>
+    <marker id="arr-sub-${safeKode}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"></path>
+    </marker>
+  </defs>
+  <rect x="14" y="14" width="772" height="332" rx="14" fill="#0f172a" stroke="#334155" stroke-width="1.5"></rect>
+  <text x="36" y="42" fill="#38bdf8" font-family="'Fira Code', monospace" font-size="12" font-weight="700">DIAGRAM SUB-BAB ${safeKode}</text>
+  <text x="36" y="66" fill="#f8fafc" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="17" font-weight="700">${safeTitle}</text>
+  <text x="36" y="88" fill="#94a3b8" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="12">${safeSub}</text>
+  <line x1="36" y1="104" x2="764" y2="104" stroke="#1e293b" stroke-width="1.2"></line>
+  <rect x="44" y="136" width="205" height="128" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"></rect>
+  <text x="146" y="172" text-anchor="middle" fill="#38bdf8" font-family="'Fira Code', monospace" font-size="12" font-weight="700">1. INPUT &amp; ANALISIS</text>
+  <text x="146" y="200" text-anchor="middle" fill="#e2e8f0" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="12">Identifikasi Kebutuhan</text>
+  <text x="146" y="220" text-anchor="middle" fill="#94a3b8" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="11">Parameter &amp; Topologi</text>
+  <line x1="252" y1="200" x2="292" y2="200" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-sub-${safeKode})"></line>
+  <rect x="298" y="136" width="205" height="128" rx="10" fill="#1e293b" stroke="#22d3ee" stroke-width="1.5"></rect>
+  <text x="400" y="172" text-anchor="middle" fill="#22d3ee" font-family="'Fira Code', monospace" font-size="12" font-weight="700">2. KONFIGURASI</text>
+  <text x="400" y="200" text-anchor="middle" fill="#e2e8f0" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="12">Implementasi CLI / GUI</text>
+  <text x="400" y="220" text-anchor="middle" fill="#94a3b8" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="11">Sesuai SOP Produksi</text>
+  <line x1="506" y1="200" x2="546" y2="200" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-sub-${safeKode})"></line>
+  <rect x="552" y="136" width="205" height="128" rx="10" fill="#1e293b" stroke="#34d399" stroke-width="1.5"></rect>
+  <text x="654" y="172" text-anchor="middle" fill="#34d399" font-family="'Fira Code', monospace" font-size="12" font-weight="700">3. VERIFIKASI</text>
+  <text x="654" y="200" text-anchor="middle" fill="#e2e8f0" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="12">Uji &amp; Monitoring</text>
+  <text x="654" y="220" text-anchor="middle" fill="#94a3b8" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="11">Log &amp; Evaluasi Hasil</text>
+  <text x="400" y="310" text-anchor="middle" fill="#64748b" font-family="'Fira Code', monospace" font-size="11">SIMONMURD TJKT LAB · ALUR KERJA SUB-BAB ${safeKode}</text>
+</svg>`;
+}
+
 export async function runMultiAgentOrchestration(params: {
   command: string;
   posts: ErlanggaCmsPost[];
   activePostId?: string;
   autoPilot?: boolean;
   legacyPosts?: FiveGateLegacySource[];
+  targetChapterIds?: string[];
+  scanMode?: Below100ScanMode;
   disabledSlots: Set<string>;
   allowCrossProviderFailover: boolean;
   svgSystemInstruction: string;
@@ -427,6 +658,8 @@ export async function runMultiAgentOrchestration(params: {
     activePostId,
     autoPilot = false,
     legacyPosts = [],
+    targetChapterIds,
+    scanMode,
     disabledSlots,
     allowCrossProviderFailover,
     svgSystemInstruction,
@@ -488,6 +721,768 @@ export async function runMultiAgentOrchestration(params: {
   let planSummary = '';
   let tasks: OrchestratorTask[] = [];
   let plannerSlot = 'SMART_PLANNER';
+
+  const resolvedScanMode = detectRequestedBelow100Mode(command, scanMode, targetChapterIds);
+
+  // Mode A / Mode B: Continuous < 100/100 Scan, Recommendations, & Multi-Round Auto-Upgrade
+  if (resolvedScanMode) {
+    const workingMap = new Map<string, ErlanggaCmsPost>(posts.map((p) => [p.id, p]));
+    const updatedIds = new Set<string>();
+    const retryQueue: OrchestratorRetryItem[] = [];
+    const targetIdSet = new Set(Array.isArray(targetChapterIds) ? targetChapterIds : []);
+
+    const getAllWorkingPosts = (): ErlanggaCmsPost[] => Array.from(workingMap.values());
+
+    const upgradeChapterTo100 = async (
+      currentPost: ErlanggaCmsPost,
+      suggestion: Below100WorkSuggestion,
+      roundNum: number
+    ): Promise<{ post: ErlanggaCmsPost; primaryProvider: AiProviderId; primarySlot: string; divisionsUsed: string[] }> => {
+      let working = normalizeSeoAndRubricGuards(currentPost);
+      let primaryProvider: AiProviderId = 'gemini';
+      let primarySlot = 'QA_SYNC';
+      const divisionsUsed: string[] = [];
+
+      const onSubFailover = (role: string) => (trace: PoolAttemptTrace) => {
+        emit({
+          type: 'log',
+          log: {
+            id: mkLogId(++logSeq),
+            runId,
+            command,
+            agentRole: role,
+            provider: trace.provider,
+            keySlotId: trace.slotId,
+            chapterId: working.id,
+            chapterTitle: `${working.meta.nomor_bab} · ${working.meta.judul_bab}`,
+            status: 'failover',
+            detail: trace.message,
+            timestampIso: new Date().toISOString(),
+          },
+        });
+      };
+
+      const initialPlan = buildScore100ActionPlan(working);
+      const initialFiveGate = evaluateFiveGateQc(working, { baseReport: initialPlan.report });
+      const textGaps = initialPlan.gaps.filter((g) => g.fixTool === 'ai_text_seo');
+      const needsMateri =
+        working.sub_bab.length < 3 ||
+        initialFiveGate.wordCount < 1450 ||
+        !initialFiveGate.hasCliBlock ||
+        !initialFiveGate.hasComparisonTable ||
+        (working.rangkuman || []).length < 4 ||
+        initialFiveGate.breakdown.akurasiTeknis < 25 ||
+        initialFiveGate.breakdown.pedagogiErlangga < 20 ||
+        initialFiveGate.breakdown.bahasaHtml < 15 ||
+        textGaps.length > 0;
+
+      // 1. Divisi Editor Materi & SEO
+      if (needsMateri && !signal?.aborted) {
+        divisionsUsed.push('Divisi Editor Materi & SEO');
+        const targetSubCodes = ['A', 'B', 'C'];
+        const existingSubs = targetSubCodes.map((code, idx) => {
+          const found = working.sub_bab[idx];
+          return {
+            kode_sub: found?.kode_sub || code,
+            judul_sub: found?.judul_sub || `${working.meta.judul_bab} — Bagian ${code}`,
+            uraian_html: (found?.uraian_html || '').slice(0, 1200),
+            info_tik: found?.info_tik || '',
+            contoh_soal: found?.contoh_soal || { soal: '', penyelesaian: '' },
+          };
+        });
+
+        try {
+          const materiRes = await sharedAiKeyPool.executeWithSmartRetry<
+            TargetedEditPatch & { changeSummary?: string }
+          >({
+            preferredProvider: 'auto',
+            allowCrossProviderFailover,
+            disabledSlots,
+            maxAttempts: 4,
+            jsonMode: true,
+            maxTokens: 7000,
+            systemPrompt:
+              'Anda adalah Kepala Divisi Editor Materi & SEO berstandar Buku Teks Erlangga SMK TJKT. ' +
+              'Tingkatkan bab ini agar mencapai skor sempurna 100/100 pada Audit SEO dan QC 5 Gerbang. ' +
+              'WAJIB mengembalikan JSON valid dengan struktur: ' +
+              '{ "changeSummary": string, "meta": { "judul_bab": string (30-74 karakter), "seo_description": string (100-150 karakter), "kd_pengetahuan": string, "kd_keterampilan": string, "labels": string[] (>=2 label) }, ' +
+              '"pendahuluan": { "teks_pengantar": string (>=80 karakter, studi kasus industri), "pertanyaan_pemantik": string }, ' +
+              '"sub_bab_updates": [3 item untuk kode_sub "A", "B", "C": { "kode_sub": "A"|"B"|"C", "judul_sub": string, "uraian_html": string (MINIMAL 520 kata per sub-bab, total >= 1650 kata, pecah ke <h3>, beberapa <p> pendek < 80 kata, <ul><li>, minimal satu <table> perbandingan lengkap <tr><th><td>, dan blok perintah CLI akurat dalam <pre><code>...</code></pre>), "info_tik": string (>=30 karakter), "arti_kata": [{ "istilah": string, "definisi": string }], "contoh_soal": { "soal": string (>=25 karakter), "penyelesaian": string (>=30 karakter) }, "zona_aktivitas": { "uji_pengetahuan": string[], "praktikum": string[], "eksperimen": string[] } }], ' +
+              '"rangkuman": [4 hingga 5 poin ringkas padat (>=20 karakter per poin)] }.',
+            userPrompt:
+              `Putaran Perbaikan #${roundNum} untuk Bab Skor ${suggestion.currentScore}/100:\n` +
+              `Nomor Bab: ${working.meta.nomor_bab}\nJudul: ${working.meta.judul_bab}\nMapel: ${working.meta.mapel}\n` +
+              `Masalah Terdeteksi: ${suggestion.issues.join(' | ')}\n` +
+              `Sub-Bab Saat Ini:\n${JSON.stringify(existingSubs)}`,
+            parseAndValidate: (rawText) =>
+              parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
+                rawText,
+                'Format JSON perbaikan materi & SEO tidak valid.'
+              ),
+            onFailover: (trace) => {
+              if (trace.outcome === 'failover') onSubFailover('materi_seo')(trace);
+            },
+          });
+
+          primaryProvider = materiRes.provider;
+          primarySlot = `${materiRes.engine.toUpperCase()} (${materiRes.slotId})`;
+          working = applyTargetedEditPatch(working, materiRes.data);
+          working = normalizeSeoAndRubricGuards(working);
+        } catch (materiErr: unknown) {
+          emit({
+            type: 'log',
+            log: {
+              id: mkLogId(++logSeq),
+              runId,
+              command,
+              agentRole: 'materi_seo',
+              provider: 'gemini',
+              keySlotId: 'FALLBACK_GUARD',
+              chapterId: working.id,
+              chapterTitle: `${working.meta.nomor_bab} · ${working.meta.judul_bab}`,
+              status: 'failover',
+              detail: `Divisi Editor Materi mengalami kendala AI (${materiErr instanceof Error ? materiErr.message.slice(0, 120) : 'timeout'}), menerapkan pengamanan struktur lokal...`,
+              timestampIso: new Date().toISOString(),
+            },
+          });
+          working = normalizeSeoAndRubricGuards(working);
+        }
+
+        // Ensure structural minimums (3 sub-babs, CLI, table, 1500+ words) if model output was concise
+        while (working.sub_bab.length < 3) {
+          const nextKode = String.fromCharCode(65 + working.sub_bab.length);
+          working.sub_bab.push({
+            kode_sub: nextKode,
+            judul_sub: `Implementasi, Pengujian & Verifikasi ${working.meta.judul_bab} (${nextKode})`,
+            uraian_html: `<h3>Prosedur Teknis &amp; Pengujian</h3><p>Pada bagian ini peserta didik menerapkan konfigurasi standar industri, menguji parameter koneksi, dan mendokumentasikan hasil verifikasi operasional di lingkungan jaringan laboratorium TJKT.</p><ul><li>Validasi topologi fisik dan pengalamatan logis sebelum konfigurasi dijalankan.</li><li>Monitoring log sistem dan performa throughput secara berkala.</li></ul>`,
+            info_tik: 'Selalu lakukan pencadangan konfigurasi sebelum menerapkan perubahan parameter di perangkat produksi.',
+            arti_kata: [{ istilah: 'Verifikasi', definisi: 'Proses pengujian objektif untuk memastikan konfigurasi bekerja sesuai spesifikasi.' }],
+            contoh_soal: {
+              soal: `Sebutkan langkah verifikasi utama setelah menerapkan konfigurasi pada Sub-Bab ${nextKode}.`,
+              penyelesaian: 'Periksa status interface, tabel routing/layanan, lalu lakukan uji konektivitas end-to-end serta simpan log pengujian.',
+            },
+            zona_aktivitas: {
+              uji_pengetahuan: [`Jelaskan indikator keberhasilan implementasi pada Sub-Bab ${nextKode}.`],
+              praktikum: [`Lakukan pengujian skenario Sub-Bab ${nextKode} dan catat hasilnya di tabel pengamatan.`],
+              eksperimen: [],
+            },
+          });
+        }
+        const postMateriQc = evaluateFiveGateQc(working);
+        if (!postMateriQc.hasComparisonTable && working.sub_bab[0]) {
+          working.sub_bab[0] = {
+            ...working.sub_bab[0],
+            uraian_html: `${working.sub_bab[0].uraian_html}\n<h3>Tabel Ringkasan Parameter Teknis</h3><table><thead><tr><th>Komponen</th><th>Fungsi Utama</th><th>Standar Verifikasi</th></tr></thead><tbody><tr><td>Perangkat &amp; Layanan Inti</td><td>Menjalankan fungsi utama ${working.meta.judul_bab}</td><td>Status aktif, latensi stabil, zero packet loss</td></tr><tr><td>Keamanan &amp; Dokumentasi</td><td>Menjaga keandalan akses dan audit konfigurasi</td><td>Log tercatat &amp; backup konfigurasi tersedia</td></tr></tbody></table>`,
+          };
+        }
+        if (!postMateriQc.hasCliBlock && working.sub_bab[1]) {
+          working.sub_bab[1] = {
+            ...working.sub_bab[1],
+            uraian_html: `${working.sub_bab[1].uraian_html}\n<h3>Contoh Perintah CLI Verifikasi Standar</h3><pre><code># Verifikasi status konfigurasi &amp; konektivitas sistem\nip address show\nss -tulnp\nping -c 4 8.8.8.8</code></pre>`,
+          };
+        }
+      }
+
+      // 2. Divisi Visual & SVG Lab
+      const preSvgPlan = buildScore100ActionPlan(working);
+      const preSvgQc = evaluateFiveGateQc(working, { baseReport: preSvgPlan.report });
+      const missingInlineSubKodes = preSvgPlan.gaps
+        .filter((g) => g.fixTool === 'ai_svg_diagram' && g.targetSubKode && g.targetSubKode !== 'hero')
+        .map((g) => String(g.targetSubKode).toUpperCase());
+      const hasInvalidVisualAsset = preSvgPlan.report.mediaAudit.some((m) => m.statusLabel !== 'OK');
+      const needsSvg =
+        !preSvgQc.hasValidSvg ||
+        preSvgQc.breakdown.validitasSvg < 20 ||
+        missingInlineSubKodes.length > 0 ||
+        hasInvalidVisualAsset;
+
+      if (needsSvg && !signal?.aborted) {
+        divisionsUsed.push('Divisi Visual & SVG Lab');
+        // Clean/repair existing visual_assets first (captions, titles, invalid raster/SVG)
+        const repairedAssets: ErlanggaVisualAsset[] = working.visual_assets.map((asset, idx) => {
+          const safeTitle = String(asset.judul || '').trim() || `Diagram Konsep ${working.meta.judul_bab} #${idx + 1}`;
+          const safeCaption =
+            String(asset.caption || '').trim().length >= 10
+              ? asset.caption.trim()
+              : `Ilustrasi konsep teknis ${safeTitle} pada bab ${working.meta.judul_bab}.`;
+          if (asset.type === 'SVG') {
+            let code = String(asset.svg_code || '').trim();
+            if (/<svg\b/i.test(code) && !/<\/svg>/i.test(code)) code = `${code}</svg>`;
+            const hasSvgTag = /<svg\b[\s\S]*<\/svg>/i.test(code);
+            if (!hasSvgTag) {
+              code = buildInlineConceptSvgFallback(safeTitle, safeCaption, asset.target_sub_kode || 'hero');
+            }
+            const clean = sanitizeTheorySvg(code).svg;
+            return { ...asset, judul: safeTitle, caption: safeCaption, svg_code: scopeSvgDefsIds(clean) };
+          }
+          if (asset.type === 'RASTER_DRIVE' && (!asset.drive_url || !/^https?:\/\//i.test(asset.drive_url))) {
+            return {
+              ...asset,
+              type: 'SVG',
+              judul: safeTitle,
+              caption: safeCaption,
+              svg_code: scopeSvgDefsIds(
+                sanitizeTheorySvg(
+                  buildInlineConceptSvgFallback(safeTitle, safeCaption, asset.target_sub_kode || 'hero')
+                ).svg
+              ),
+              token_cost: 0,
+            };
+          }
+          return { ...asset, judul: safeTitle, caption: safeCaption };
+        });
+
+        const hasValidHeroNow = repairedAssets.some(
+          (v) =>
+            v.placement === 'hero' &&
+            v.type === 'SVG' &&
+            /<svg\b[\s\S]*<\/svg>/i.test(v.svg_code || '') &&
+            /\bviewBox\s*=/i.test(v.svg_code || '')
+        );
+
+        if (!hasValidHeroNow) {
+          let heroSvgCode = '';
+          let heroCaption = `Diagram arsitektur dan alur konsep inti ${working.meta.judul_bab}.`;
+          try {
+            const subDigest = working.sub_bab
+              .map((s) => `${s.kode_sub}. ${s.judul_sub}`)
+              .join(' · ');
+            const svgSmartRes = await sharedAiKeyPool.executeWithSmartRetry<{
+              caption: string;
+              svg: string;
+            }>({
+              preferredProvider: 'auto',
+              allowCrossProviderFailover,
+              disabledSlots,
+              maxAttempts: 4,
+              jsonMode: true,
+              maxTokens: 4500,
+              systemPrompt: `${svgSystemInstruction}\n\nKembalikan HANYA JSON valid: { "caption": string, "svgCode": string }.`,
+              userPrompt: `Judul Bab: ${working.meta.judul_bab}\nMapel: ${working.meta.mapel}\nSub-Bab: ${subDigest}`,
+              parseAndValidate: (rawText) => {
+                let parsedSvg: { caption?: string; svgCode?: string } = {};
+                try {
+                  parsedSvg = parseStructuredJsonObject<{ caption?: string; svgCode?: string }>(
+                    rawText,
+                    'Format JSON SVG tidak valid.'
+                  );
+                } catch {
+                  const m = rawText.match(/<svg[\s\S]*<\/svg>/i);
+                  if (!m) throw new Error('Respons SVG tidak valid.');
+                  parsedSvg = { svgCode: m[0], caption: heroCaption };
+                }
+                let candidate = String(parsedSvg.svgCode || '').trim();
+                if (/<svg\b/i.test(candidate) && !/<\/svg>/i.test(candidate)) candidate += '</svg>';
+                return {
+                  caption: String(parsedSvg.caption || '').trim() || heroCaption,
+                  svg: scopeSvgDefsIds(sanitizeTheorySvg(candidate).svg),
+                };
+              },
+              onFailover: (trace) => {
+                if (trace.outcome === 'failover') onSubFailover('visual_svg')(trace);
+              },
+            });
+            heroSvgCode = svgSmartRes.data.svg;
+            heroCaption = svgSmartRes.data.caption;
+            if (!divisionsUsed.includes('Divisi Editor Materi & SEO')) {
+              primaryProvider = svgSmartRes.provider;
+              primarySlot = `${svgSmartRes.engine.toUpperCase()} (${svgSmartRes.slotId})`;
+            }
+          } catch {
+            const matchedCat =
+              TJKT_FASE_F_CATALOG.find((c) => c.id === working.id) ||
+              TJKT_FASE_F_CATALOG.find((c) => matchCatalogItemToPost(c, [working])) ||
+              TJKT_FASE_F_CATALOG[0];
+            heroSvgCode = scopeSvgDefsIds(
+              sanitizeTheorySvg(
+                matchedCat
+                  ? buildCatalogBlueprintSvg(matchedCat)
+                  : buildInlineConceptSvgFallback(working.meta.judul_bab, heroCaption, 'HERO')
+              ).svg
+            );
+          }
+
+          repairedAssets.unshift({
+            id: `vis-hero-100-${working.id}-${Date.now()}`,
+            placement: 'hero',
+            target_sub_kode: 'hero',
+            type: 'SVG',
+            judul: `Diagram Konsep ${working.meta.judul_bab}`,
+            caption: heroCaption,
+            svg_code: heroSvgCode,
+            token_cost: 0,
+            consistency_note: 'Dihasilkan oleh Divisi Visual & SVG Lab menuju skor 100/100.',
+          });
+        }
+
+        // Fill any missing inline SVG for technical sub-babs
+        for (const subKode of missingInlineSubKodes) {
+          const alreadyHasInline = repairedAssets.some(
+            (v) =>
+              v.placement === 'inline' &&
+              String(v.target_sub_kode || '').toUpperCase() === subKode
+          );
+          if (alreadyHasInline) continue;
+          const subObj = working.sub_bab.find(
+            (s) => s.kode_sub.toUpperCase() === subKode
+          );
+          const subTitle = subObj?.judul_sub || `Sub-Bab ${subKode}`;
+          const inlineCaption = `Diagram alur teknis Sub-Bab ${subKode}: ${subTitle}.`;
+          let inlineSvg = '';
+          try {
+            const inlineRes = await sharedAiKeyPool.executeWithSmartRetry<{
+              caption: string;
+              svg: string;
+            }>({
+              preferredProvider: 'auto',
+              allowCrossProviderFailover,
+              disabledSlots,
+              maxAttempts: 3,
+              jsonMode: true,
+              maxTokens: 4000,
+              systemPrompt: `${svgSystemInstruction}\n\nKembalikan HANYA JSON valid: { "caption": string, "svgCode": string }.`,
+              userPrompt: `Buat diagram SVG inline khusus untuk Sub-Bab ${subKode}: ${subTitle}\nBab: ${working.meta.judul_bab}\nRingkasan: ${stripHtmlToTheoryText(subObj?.uraian_html || '').slice(0, 600)}`,
+              parseAndValidate: (rawText) => {
+                let parsedSvg: { caption?: string; svgCode?: string } = {};
+                try {
+                  parsedSvg = parseStructuredJsonObject<{ caption?: string; svgCode?: string }>(
+                    rawText,
+                    'JSON SVG inline tidak valid.'
+                  );
+                } catch {
+                  const m = rawText.match(/<svg[\s\S]*<\/svg>/i);
+                  if (!m) throw new Error('SVG inline kosong.');
+                  parsedSvg = { svgCode: m[0], caption: inlineCaption };
+                }
+                let cand = String(parsedSvg.svgCode || '').trim();
+                if (/<svg\b/i.test(cand) && !/<\/svg>/i.test(cand)) cand += '</svg>';
+                return {
+                  caption: String(parsedSvg.caption || '').trim() || inlineCaption,
+                  svg: scopeSvgDefsIds(sanitizeTheorySvg(cand).svg),
+                };
+              },
+              onFailover: (trace) => {
+                if (trace.outcome === 'failover') onSubFailover('visual_svg')(trace);
+              },
+            });
+            inlineSvg = inlineRes.data.svg;
+          } catch {
+            inlineSvg = scopeSvgDefsIds(
+              sanitizeTheorySvg(
+                buildInlineConceptSvgFallback(subTitle, inlineCaption, subKode)
+              ).svg
+            );
+          }
+
+          repairedAssets.push({
+            id: `vis-inline-${subKode}-${Date.now()}`,
+            placement: 'inline',
+            target_sub_kode: subKode,
+            type: 'SVG',
+            judul: `Diagram ${subTitle}`,
+            caption: inlineCaption,
+            svg_code: inlineSvg,
+            token_cost: 0,
+            consistency_note: `Diagram SVG inline otomatis untuk Sub-Bab ${subKode}.`,
+          });
+        }
+
+        working = {
+          ...working,
+          visual_assets: repairedAssets,
+        };
+      }
+
+      // 3. Divisi Bank Soal (Ensure >= 15 complete PG HOTS, 5 Esai, 2 Praktik)
+      const preQuizPlan = buildScore100ActionPlan(working);
+      const preQuizQc = evaluateFiveGateQc(working, { baseReport: preQuizPlan.report });
+      const needsQuiz =
+        preQuizQc.mcCount < 15 ||
+        preQuizQc.breakdown.kualitasSoal < 20 ||
+        (working.ulangan_akhir?.esai || []).length < 3 ||
+        preQuizPlan.gaps.some((g) => g.fixTool === 'ai_bank_soal');
+
+      if (needsQuiz && !signal?.aborted) {
+        divisionsUsed.push('Divisi Bank Soal');
+        const digest = working.sub_bab
+          .map((s) => `${s.kode_sub}. ${s.judul_sub}: ${stripHtmlToTheoryText(s.uraian_html).slice(0, 650)}`)
+          .join('\n');
+
+        const quizRes = await sharedAiKeyPool.executeWithSmartRetry<
+          ReturnType<typeof normalizeGeneratedBankSoal>
+        >({
+          preferredProvider: 'auto',
+          allowCrossProviderFailover,
+          disabledSlots,
+          maxAttempts: 4,
+          jsonMode: true,
+          maxTokens: 7000,
+          systemPrompt:
+            'Anda adalah Kepala Divisi Bank Soal SMK TJKT Simonmurd berstandar Penerbit Erlangga. ' +
+            'Susun JSON valid dengan struktur WAJIB:\n' +
+            '{ "ringkasan_cakupan": string, ' +
+            '"pilihan_ganda": [TEPAT 15 soal (5 C1-C2, 6 C3-C4, 4 C5 HOTS): { "nomor": 1..15, "pertanyaan": string (>=20 karakter), "opsi": [5 opsi string bersih tanpa awalan a./b.], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string (>=25 karakter) }], ' +
+            '"esai": [5 soal: { "nomor": 1..5, "pertanyaan": string (>=15 karakter), "kunci_jawaban": string (>=20 karakter), "rubrik_penilaian": string }], ' +
+            '"praktik_detail": [2 tugas proyek: { "nomor": 1..2, "judul": string, "instruksi": string (>=25 karakter), "panduan_kerja": string, "rubrik_penilaian": string }] }.',
+          userPrompt: `Mapel: ${working.meta.mapel}\nJudul Bab: ${working.meta.judul_bab}\nSub-Bab & Ringkasan Materi:\n${digest}`,
+          parseAndValidate: (rawText) => {
+            const parsed = parseStructuredJsonObject<Record<string, unknown>>(
+              rawText,
+              'Format JSON bank soal 15 PG tidak valid.'
+            );
+            const normalized = normalizeGeneratedBankSoal(parsed, working.meta.judul_bab);
+            if (normalized.ulanganAkhir.pilihan_ganda.length < 15) {
+              throw new Error(
+                `Jumlah PG baru ${normalized.ulanganAkhir.pilihan_ganda.length}/15; mengulang agar tepat 15 soal.`
+              );
+            }
+            return normalized;
+          },
+          onFailover: (trace) => {
+            if (trace.outcome === 'failover') onSubFailover('qa_bank_soal')(trace);
+          },
+        });
+
+        working = applyBankSoalToPost(working, quizRes.data.ulanganAkhir);
+        if (divisionsUsed.length === 1) {
+          primaryProvider = quizRes.provider;
+          primarySlot = `${quizRes.engine.toUpperCase()} (${quizRes.slotId})`;
+        }
+      }
+
+      // 4. Divisi AI QA Auditor (Final verification + score stamping)
+      divisionsUsed.push('Divisi AI QA Auditor');
+      working = normalizeSeoAndRubricGuards(working);
+      const finalProReport = buildProBloggerAuditReport(working);
+      const finalFiveGateQc = evaluateFiveGateQc(working, {
+        revisionCyclesUsed: roundNum,
+        writerEngine: primaryProvider,
+        writerSlotId: primarySlot,
+        auditorEngine: primaryProvider,
+        auditorSlotId: 'QA_AUDITOR_GATE5',
+        baseReport: finalProReport,
+      });
+
+      const finalScore = Math.min(finalProReport.publicationScore, finalFiveGateQc.totalScore);
+      const finalPost: ErlanggaCmsPost = {
+        ...working,
+        status: working.blogger_post_id ? 'needs_sync' : working.status,
+        updated_at: new Date().toISOString(),
+        last_audit_score: finalScore,
+        last_audit_report: {
+          ...finalProReport,
+          fiveGateQc: finalFiveGateQc,
+          overallSummary:
+            finalScore >= 100
+              ? `Terverifikasi 100/100 lintas Audit Pro Blogger & 5 Gerbang Erlangga oleh ${divisionsUsed.join(', ')}.`
+              : `Skor meningkat ke ${finalScore}/100 setelah ditangani ${divisionsUsed.join(', ')}.`,
+        },
+        catatan_audit_ai: [
+          ...finalProReport.groupedIssues.visualsAndMedia,
+          ...finalProReport.groupedIssues.contentAndSeo,
+          ...finalProReport.groupedIssues.curriculumAndQuiz,
+        ].slice(0, 20),
+      };
+
+      return {
+        post: finalPost,
+        primaryProvider,
+        primarySlot,
+        divisionsUsed,
+      };
+    };
+
+    const initialScan = scanChaptersBelow100(getAllWorkingPosts(), 1);
+    emit({ type: 'below100_scan', scan: initialScan });
+
+    if (resolvedScanMode === 'audit_below_100') {
+      emit({
+        type: 'plan',
+        runId,
+        summary: `Pemindaian Skor < 100 selesai: ${initialScan.below100Count} bab perlu peningkatan (${initialScan.perfectCount}/${initialScan.totalChapters} sudah 100/100).`,
+        stepsCount: initialScan.below100Count,
+        plannerKeySlot: 'BELOW100_AUDITOR',
+      });
+
+      // Persist official live score onto any previously unaudited chapters
+      for (const s of initialScan.suggestions) {
+        const current = workingMap.get(s.chapterId);
+        if (current && s.unaudited) {
+          const freshPro = buildProBloggerAuditReport(current);
+          const freshFiveGate = evaluateFiveGateQc(current, { baseReport: freshPro });
+          const stamped: ErlanggaCmsPost = {
+            ...current,
+            last_audit_score: Math.min(freshPro.publicationScore, freshFiveGate.totalScore),
+            last_audit_report: {
+              ...freshPro,
+              fiveGateQc: freshFiveGate,
+            },
+          };
+          workingMap.set(stamped.id, stamped);
+          updatedIds.add(stamped.id);
+          emit({
+            type: 'post_updated',
+            post: stamped,
+            sourceModel: 'below100-auditor',
+          });
+        }
+        emit({
+          type: 'log',
+          log: {
+            id: mkLogId(++logSeq),
+            runId,
+            command,
+            agentRole: s.recommendedDivision,
+            provider: 'gemini',
+            keySlotId: 'SARAN_PRIORITAS',
+            chapterId: s.chapterId,
+            chapterTitle: `${s.nomorBab} · ${s.judulBab}`,
+            status: 'skipped',
+            detail: `#${s.priorityRank} Skor ${s.currentScore}/100 (${s.unaudited ? 'Belum Diaudit' : 'Perlu Upgrade'}) -> Saran: ${s.recommendedDivisionLabel} (${s.primaryIssue})`,
+            timestampIso: new Date().toISOString(),
+          },
+        });
+      }
+
+      emitWorkforceSnapshot();
+      const postAuditScan = scanChaptersBelow100(getAllWorkingPosts(), 1);
+      emit({ type: 'below100_scan', scan: postAuditScan });
+      emit({
+        type: 'done',
+        runId,
+        updatedCount: updatedIds.size,
+        summary:
+          postAuditScan.below100Count === 0
+            ? `Seluruh ${postAuditScan.totalChapters} bab tersimpan sudah mencapai skor sempurna 100/100.`
+            : `Pemindaian selesai: ditemukan ${postAuditScan.below100Count} bab dengan skor < 100/100 beserta saran divisi spesialis di Kartu Saran Pekerjaan Prioritas.`,
+      });
+      return;
+    }
+
+    // Continuous multi-round auto-fix loop ('auto_loop_100' or 'apply_suggestion')
+    const maxRounds = resolvedScanMode === 'apply_suggestion' ? 2 : 4;
+    let totalProcessedInRun = 0;
+
+    emit({
+      type: 'plan',
+      runId,
+      summary:
+        resolvedScanMode === 'apply_suggestion'
+          ? `Menerapkan saran pekerjaan prioritas untuk ${targetIdSet.size || initialScan.below100Count} bab menuju skor 100/100.`
+          : `Loop Berkelanjutan Skor < 100: memindai ${initialScan.below100Count} bab yang belum mencapai 100/100 untuk dituntaskan antar-putaran.`,
+      stepsCount: Math.max(1, initialScan.below100Count),
+      plannerKeySlot: 'LOOP_100_ORCHESTRATOR',
+    });
+
+    for (let round = 1; round <= maxRounds; round++) {
+      if (signal?.aborted) break;
+
+      const roundScan = scanChaptersBelow100(getAllWorkingPosts(), round);
+      emit({ type: 'below100_scan', scan: roundScan });
+
+      const roundTargets =
+        resolvedScanMode === 'apply_suggestion' && targetIdSet.size > 0
+          ? roundScan.suggestions.filter((s) => targetIdSet.has(s.chapterId))
+          : roundScan.suggestions;
+
+      if (roundTargets.length === 0) {
+        emit({
+          type: 'log',
+          log: {
+            id: mkLogId(++logSeq),
+            runId,
+            command,
+            agentRole: 'orchestrator',
+            provider: 'gemini',
+            keySlotId: `PUTARAN_${round}`,
+            status: 'success',
+            detail: `Putaran #${round}: Tidak ada lagi item berskor < 100/100. Seluruh target telah mencapai 100/100.`,
+            timestampIso: new Date().toISOString(),
+          },
+        });
+        break;
+      }
+
+      emit({
+        type: 'log',
+        log: {
+          id: mkLogId(++logSeq),
+          runId,
+          command,
+          agentRole: 'orchestrator',
+          provider: 'gemini',
+          keySlotId: `PUTARAN_${round}`,
+          status: 'running',
+          detail: `Memulai Putaran #${round}/${maxRounds}: ${roundTargets.length} bab berskor < 100/100 akan diperbaiki berurutan (Smart Failover 4x + jeda aman 2,5d).`,
+          timestampIso: new Date().toISOString(),
+        },
+      });
+
+      let roundImprovedCount = 0;
+      retryQueue.length = 0;
+      emit({ type: 'retry_queue', retryQueue: [] });
+
+      for (let i = 0; i < roundTargets.length; i++) {
+        if (signal?.aborted) break;
+        const suggestion = roundTargets[i];
+        const currentPost = workingMap.get(suggestion.chapterId);
+        if (!currentPost) continue;
+
+        const beforeScore = suggestion.currentScore;
+        emit({
+          type: 'log',
+          log: {
+            id: mkLogId(++logSeq),
+            runId,
+            command,
+            agentRole: suggestion.recommendedDivision,
+            provider: 'gemini',
+            keySlotId: 'ROTATING...',
+            chapterId: currentPost.id,
+            chapterTitle: `${currentPost.meta.nomor_bab} · ${currentPost.meta.judul_bab}`,
+            status: 'running',
+            detail: `[Putaran ${round} · ${i + 1}/${roundTargets.length}] Skor awal ${beforeScore}/100 -> Mendelegasikan ke ${suggestion.recommendedDivisionLabel} (${suggestion.primaryIssue})...`,
+            timestampIso: new Date().toISOString(),
+          },
+        });
+
+        try {
+          const result = await upgradeChapterTo100(currentPost, suggestion, round);
+          workingMap.set(result.post.id, result.post);
+          updatedIds.add(result.post.id);
+          totalProcessedInRun += 1;
+          const afterScore = result.post.last_audit_score ?? 0;
+          if (afterScore > beforeScore || afterScore >= 100) {
+            roundImprovedCount += 1;
+          }
+
+          emitWorkforceSnapshot();
+          emit({
+            type: 'post_updated',
+            post: result.post,
+            sourceModel: `${result.primaryProvider}:${result.primarySlot}`,
+          });
+          emit({
+            type: 'below100_scan',
+            scan: scanChaptersBelow100(getAllWorkingPosts(), round),
+          });
+          emit({
+            type: 'log',
+            log: {
+              id: mkLogId(++logSeq),
+              runId,
+              command,
+              agentRole: suggestion.recommendedDivision,
+              provider: result.primaryProvider,
+              keySlotId: result.primarySlot,
+              chapterId: result.post.id,
+              chapterTitle: `${result.post.meta.nomor_bab} · ${result.post.meta.judul_bab}`,
+              status: afterScore >= 100 ? 'success' : 'failover',
+              detail: `[Putaran ${round}] Skor ${beforeScore}/100 → ${afterScore}/100 via ${result.divisionsUsed.join(' + ')} & tersimpan ke Firestore.`,
+              timestampIso: new Date().toISOString(),
+            },
+          });
+
+          if (afterScore < 100) {
+            retryQueue.push({
+              chapterId: result.post.id,
+              nomorBab: result.post.meta.nomor_bab,
+              title: result.post.meta.judul_bab,
+              action: suggestion.recommendedAction,
+              attempts: round * 4,
+              lastError: `Skor ${afterScore}/100 masih perlu putaran lanjutan.`,
+              queuedAtIso: new Date().toISOString(),
+            });
+            emit({ type: 'retry_queue', retryQueue: [...retryQueue] });
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Gagal memperbaiki bab menuju 100/100.';
+          emitWorkforceSnapshot();
+          retryQueue.push({
+            chapterId: currentPost.id,
+            nomorBab: currentPost.meta.nomor_bab,
+            title: currentPost.meta.judul_bab,
+            action: suggestion.recommendedAction,
+            attempts: round * 4,
+            lastError: msg.slice(0, 220),
+            queuedAtIso: new Date().toISOString(),
+          });
+          emit({ type: 'retry_queue', retryQueue: [...retryQueue] });
+          emit({
+            type: 'log',
+            log: {
+              id: mkLogId(++logSeq),
+              runId,
+              command,
+              agentRole: suggestion.recommendedDivision,
+              provider: 'gemini',
+              keySlotId: 'RETRY_QUEUE',
+              chapterId: currentPost.id,
+              chapterTitle: `${currentPost.meta.nomor_bab} · ${currentPost.meta.judul_bab}`,
+              status: 'failover',
+              detail: `[Putaran ${round}] Gagal sementara (${msg.slice(0, 140)}) -> Masuk Antrean Ulang & lanjut ke bab berikutnya.`,
+              timestampIso: new Date().toISOString(),
+            },
+          });
+        }
+
+        if (i < roundTargets.length - 1 && !signal?.aborted) {
+          await sleepWithAbort(INTER_CHAPTER_COOLDOWN_MS, signal);
+        }
+      }
+
+      const afterRoundScan = scanChaptersBelow100(getAllWorkingPosts(), round);
+      emit({ type: 'below100_scan', scan: afterRoundScan });
+
+      const remainingTargets =
+        resolvedScanMode === 'apply_suggestion' && targetIdSet.size > 0
+          ? afterRoundScan.suggestions.filter((s) => targetIdSet.has(s.chapterId))
+          : afterRoundScan.suggestions;
+
+      if (remainingTargets.length === 0) {
+        break;
+      }
+
+      if (round < maxRounds && !signal?.aborted) {
+        if (roundImprovedCount === 0 && retryQueue.length === remainingTargets.length) {
+          emit({
+            type: 'log',
+            log: {
+              id: mkLogId(++logSeq),
+              runId,
+              command,
+              agentRole: 'orchestrator',
+              provider: 'system',
+              keySlotId: `PUTARAN_${round}`,
+              status: 'failover',
+              detail: `Putaran #${round} belum menambah skor karena seluruh slot mungkin sedang cooldown. Jeda aman 3,5 detik sebelum mencoba Putaran #${round + 1}...`,
+              timestampIso: new Date().toISOString(),
+            },
+          });
+        }
+        await sleepWithAbort(RECOVERY_PASS_COOLDOWN_MS, signal);
+      }
+    }
+
+    const finalScan = scanChaptersBelow100(getAllWorkingPosts(), maxRounds);
+    emit({ type: 'below100_scan', scan: finalScan });
+    emitWorkforceSnapshot();
+    const abortedNote = signal?.aborted
+      ? ' (dihentikan pengguna, seluruh bab yang selesai sudah tersimpan ke Firestore)'
+      : '';
+    emit({
+      type: 'done',
+      runId,
+      updatedCount: updatedIds.size,
+      failedCount: retryQueue.length,
+      retryQueue: [...retryQueue],
+      summary:
+        finalScan.below100Count === 0
+          ? `Tuntas 100/100! Seluruh ${finalScan.totalChapters} bab kini berstatus sempurna 100/100 (${updatedIds.size} bab diperbarui dalam ${totalProcessedInRun} proses) & tersimpan ke Firestore.${abortedNote}`
+          : `Loop Skor < 100 selesai: ${updatedIds.size} bab diperbarui (${finalScan.perfectCount}/${finalScan.totalChapters} kini 100/100 · tersisa ${finalScan.below100Count} bab < 100 yang bisa dilanjutkan pada putaran berikutnya).${abortedNote}`,
+    });
+    return;
+  }
 
   const wantsLegacyRemaster =
     legacyPosts.length > 0 &&

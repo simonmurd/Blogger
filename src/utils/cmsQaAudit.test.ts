@@ -7,6 +7,7 @@ import {
   buildScore100ActionPlan,
   countPostWords,
   evaluateFiveGateQc,
+  scanChaptersBelow100,
 } from './cmsQaAudit';
 import { INITIAL_ERLANGGA_POSTS } from '../data/erlanggaInitialPosts';
 
@@ -241,5 +242,139 @@ test('evaluateFiveGateQc enforces >= 95 threshold, CLI/table/SVG/15-MCQ checks, 
   assert.equal(passedQc.gates.every((g) => g.passed), true);
   assert.equal(passedQc.auditorEngine, 'gemini');
 });
+
+test('scanChaptersBelow100 classifies perfect 100/100 chapters separately from <100 and unaudited chapters and picks specialist divisions', () => {
+  const chunk90 = Array.from({ length: 90 }, (_, i) => `jaringan${i}`).join(' ');
+  const multiParagraphs = Array.from({ length: 6 }, () => `<p>${chunk90}.</p>`).join('\n');
+  const perfectPost = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
+  perfectPost.id = 'post-perfect-100';
+  perfectPost.meta.judul_bab = 'Konfigurasi Routing OSPF Multi-Area dan Keamanan Jaringan';
+  perfectPost.meta.seo_description =
+    'Panduan lengkap konfigurasi OSPF multi-area, verifikasi tabel neighbor, CLI MikroTik/Linux, diagram visual, serta 15 soal evaluasi HOTS TJKT SMK.';
+  perfectPost.meta.labels = ['TJKT', 'OSPF', 'Fase F'];
+  perfectPost.meta.kd_pengetahuan = '3.5 Menganalisis routing dinamis OSPF multi-area.';
+  perfectPost.meta.kd_keterampilan = '4.5 Mengonfigurasi routing dinamis OSPF multi-area.';
+  perfectPost.pendahuluan = {
+    teks_pengantar:
+      'Routing dinamis OSPF menjaga konvergensi jalur jaringan antar-gedung secara otomatis ketika terjadi perubahan topologi fisik.',
+    pertanyaan_pemantik: 'Bagaimana OSPF memilih jalur terpendek dengan algoritma Dijkstra?',
+  };
+  perfectPost.sub_bab = ['A', 'B', 'C'].map((kode) => ({
+    kode_sub: kode,
+    judul_sub: `Sub-Bab ${kode} Konsep Non-Visual Kebijakan Prosedur Administrasi`,
+    uraian_html: `<h3>Pembahasan ${kode}</h3>${multiParagraphs}<ul><li>Standar SLA jaringan</li><li>Dokumentasi konfigurasi</li></ul><table><tr><th>Parameter</th><th>Standar</th></tr><tr><td>Area</td><td>0.0.0.0</td></tr></table><pre><code>/routing ospf instance print</code></pre>`,
+    info_tik: 'Gunakan loopback bridge agar Router-ID OSPF selalu stabil di jaringan produksi.',
+    arti_kata: [{ istilah: 'LSA', definisi: 'Link-State Advertisement paket informasi topologi OSPF.' }],
+    contoh_soal: {
+      soal: 'Tentukan nilai Router-ID yang paling stabil untuk router core sekolah.',
+      penyelesaian: 'Gunakan alamat IP loopback bridge agar tidak terdampak interface fisik yang down.',
+    },
+    zona_aktivitas: {
+      uji_pengetahuan: ['Jelaskan fungsi Area 0 backbone pada OSPF.'],
+      praktikum: ['Uji failover 2 jalur router OSPF di simulator.'],
+      eksperimen: [],
+    },
+  }));
+  perfectPost.rangkuman = [
+    'OSPF adalah protokol routing link-state standar IETF.',
+    'Area 0 menjadi backbone seluruh komunikasi antar-area.',
+    'Router-ID statis di loopback mencegah flapping adjacency.',
+    'Verifikasi neighbor dilakukan dengan memeriksa status FULL.',
+  ];
+  perfectPost.visual_assets = [
+    {
+      id: 'vis-hero-perfect',
+      placement: 'hero',
+      target_sub_kode: 'hero',
+      type: 'SVG',
+      judul: 'Hero OSPF',
+      caption: 'Diagram alur konsep dasar OSPF multi-area untuk SMK TJKT.',
+      svg_code: '<svg viewBox="0 0 800 360"><rect width="100" height="50"/></svg>',
+      token_cost: 0,
+    },
+    ...['A', 'B', 'C'].map((kode) => ({
+      id: `vis-inline-${kode}`,
+      placement: 'inline' as const,
+      target_sub_kode: kode,
+      type: 'SVG' as const,
+      judul: `Diagram Sub-Bab ${kode}`,
+      caption: `Visualisasi alur teknis Sub-Bab ${kode} untuk SMK TJKT.`,
+      svg_code: '<svg viewBox="0 0 800 360"><rect width="100" height="50"/></svg>',
+      token_cost: 0,
+    })),
+  ];
+  perfectPost.ulangan_akhir = {
+    pilihan_ganda: Array.from({ length: 15 }, (_, idx) => ({
+      nomor: idx + 1,
+      pertanyaan: `Soal HOTS #${idx + 1} tentang routing OSPF dan manajemen adjacency router.`,
+      opsi: ['Opsi A benar', 'Opsi B', 'Opsi C', 'Opsi D', 'Opsi E'],
+      kunci: 'a',
+      pembahasan: 'Router-ID dan MTU interface harus konsisten agar adjacency OSPF mencapai status FULL.',
+    })),
+    esai: [
+      { nomor: 1, pertanyaan: 'Jelaskan fungsi DR/BDR pada segmen multi-access!', kunci_jawaban: 'Mengurangi banjir LSA penuh.' },
+      { nomor: 2, pertanyaan: 'Mengapa interface loopback dipakai untuk Router-ID?', kunci_jawaban: 'Selalu aktif selama router hidup.' },
+      { nomor: 3, pertanyaan: 'Bagaimana menguji failover link OSPF?', kunci_jawaban: 'Putus jalur utama dan amati tabel routing cadangan.' },
+    ],
+    praktik: 'Konfigurasikan OSPF Area 0 antar 3 router dan dokumentasikan hasil verifikasinya.',
+    praktik_detail: [
+      {
+        nomor: 1,
+        judul: 'Lab OSPF 3 Router',
+        instruksi: 'Bangun OSPF Area 0 pada 3 router MikroTik.',
+        panduan_kerja: 'Atur IP PTP, interface passive, dan uji failover.',
+        rubrik_penilaian: 'Status FULL (50%) dan ping failover (50%).',
+      },
+    ],
+  };
+  perfectPost.last_audit_score = 100;
+
+  // Case 2: Only missing valid SVG (visual_svg specialist)
+  const svgBrokenPost = structuredClone(perfectPost);
+  svgBrokenPost.id = 'post-broken-svg';
+  svgBrokenPost.meta.nomor_bab = 'Bab 2';
+  svgBrokenPost.visual_assets = [];
+  svgBrokenPost.last_audit_score = 85;
+
+  // Case 3: Only missing 15 MCQ (qa_bank_soal specialist)
+  const quizBrokenPost = structuredClone(perfectPost);
+  quizBrokenPost.id = 'post-broken-quiz';
+  quizBrokenPost.meta.nomor_bab = 'Bab 3';
+  quizBrokenPost.ulangan_akhir.pilihan_ganda = quizBrokenPost.ulangan_akhir.pilihan_ganda.slice(0, 6);
+  quizBrokenPost.last_audit_score = 89;
+
+  // Case 4: Unaudited chapter with low text/SEO/quiz score
+  const unauditedPost = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
+  unauditedPost.id = 'post-unaudited-61';
+  unauditedPost.meta.nomor_bab = 'Bab 4';
+  delete unauditedPost.last_audit_score;
+
+  const summary = scanChaptersBelow100(
+    [perfectPost, svgBrokenPost, quizBrokenPost, unauditedPost],
+    2
+  );
+
+  assert.equal(summary.totalChapters, 4);
+  assert.equal(summary.perfectCount, 1);
+  assert.equal(summary.below100Count, 3);
+  assert.equal(summary.unauditedCount, 1);
+  assert.equal(summary.roundNumber, 2);
+
+  const svgSug = summary.suggestions.find((s) => s.chapterId === 'post-broken-svg');
+  assert.ok(svgSug);
+  assert.equal(svgSug.recommendedDivision, 'visual_svg');
+  assert.equal(svgSug.recommendedAction, 'fix_svg');
+
+  const quizSug = summary.suggestions.find((s) => s.chapterId === 'post-broken-quiz');
+  assert.ok(quizSug);
+  assert.equal(quizSug.recommendedDivision, 'qa_bank_soal');
+  assert.equal(quizSug.recommendedAction, 'bank_soal');
+
+  const unauditedSug = summary.suggestions.find((s) => s.chapterId === 'post-unaudited-61');
+  assert.ok(unauditedSug);
+  assert.equal(unauditedSug.unaudited, true);
+  assert.ok(unauditedSug.currentScore < 100);
+});
+
 
 

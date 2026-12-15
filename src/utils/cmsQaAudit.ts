@@ -1,4 +1,7 @@
 import type {
+  Below100DivisionTarget,
+  Below100ScanSummary,
+  Below100WorkSuggestion,
   ErlanggaAuditNote,
   ErlanggaCmsPost,
   FiveGateQcReport,
@@ -1161,4 +1164,169 @@ export function buildScore100ActionPlan(post: ErlanggaCmsPost): {
     potentialGain: Math.max(0, 100 - report.publicationScore),
   };
 }
+
+export function scanChaptersBelow100(
+  posts: ErlanggaCmsPost[],
+  roundNumber = 1
+): Below100ScanSummary {
+  const suggestions: Below100WorkSuggestion[] = [];
+  let perfectCount = 0;
+  let unauditedCount = 0;
+
+  for (const post of posts) {
+    const plan = buildScore100ActionPlan(post);
+    const proScore = plan.report.publicationScore;
+    const fiveGate = evaluateFiveGateQc(post, {
+      revisionCyclesUsed: post.last_audit_report?.fiveGateQc?.revisionCyclesUsed ?? 0,
+      writerEngine: post.last_audit_report?.fiveGateQc?.writerEngine,
+      writerSlotId: post.last_audit_report?.fiveGateQc?.writerSlotId,
+      auditorEngine: post.last_audit_report?.fiveGateQc?.auditorEngine,
+      auditorSlotId: post.last_audit_report?.fiveGateQc?.auditorSlotId,
+    });
+    const fiveGateScore = fiveGate.totalScore;
+    const unaudited = typeof post.last_audit_score !== 'number';
+    if (unaudited) unauditedCount += 1;
+
+    const currentScore =
+      typeof post.last_audit_score === 'number'
+        ? Math.min(post.last_audit_score, proScore, fiveGateScore)
+        : Math.min(proScore, fiveGateScore);
+
+    const isTruly100 = !unaudited && currentScore >= 100 && proScore >= 100 && fiveGateScore >= 100;
+    if (isTruly100) {
+      perfectCount += 1;
+      continue;
+    }
+
+    const svgGaps = plan.gaps.filter((g) => g.fixTool === 'ai_svg_diagram');
+    const needsSvg = !fiveGate.hasValidSvg || fiveGate.breakdown.validitasSvg < 20 || svgGaps.length > 0;
+
+    const textGaps = plan.gaps.filter((g) => g.fixTool === 'ai_text_seo');
+    const needsMateri =
+      post.sub_bab.length < 3 ||
+      fiveGate.wordCount < 1450 ||
+      !fiveGate.hasCliBlock ||
+      !fiveGate.hasComparisonTable ||
+      (post.rangkuman || []).length < 4 ||
+      fiveGate.breakdown.akurasiTeknis < 25 ||
+      fiveGate.breakdown.pedagogiErlangga < 20 ||
+      fiveGate.breakdown.bahasaHtml < 15 ||
+      textGaps.length > 0;
+
+    const quizGaps = plan.gaps.filter((g) => g.fixTool === 'ai_bank_soal');
+    const needsQuiz =
+      fiveGate.mcCount < 15 ||
+      fiveGate.breakdown.kualitasSoal < 20 ||
+      (post.ulangan_akhir?.esai || []).length < 3 ||
+      quizGaps.length > 0;
+
+    const issues: string[] = [];
+    if (unaudited) {
+      issues.push('Belum diaudit / skor resmi belum tersimpan.');
+    }
+    if (!fiveGate.hasValidSvg) {
+      issues.push('Diagram Hero <svg> responsif ber-viewBox belum valid atau hilang.');
+    } else if (svgGaps.length > 0) {
+      issues.push(`${svgGaps.length} diagram SVG inline/caption sub-bab perlu dilengkapi.`);
+    }
+    if (post.sub_bab.length < 3) {
+      issues.push(`Baru memiliki ${post.sub_bab.length}/3 sub-bab terstruktur.`);
+    }
+    if (fiveGate.wordCount < 1450) {
+      issues.push(`Panjang materi ${fiveGate.wordCount} kata (target 1.500–2.200 kata Erlangga).`);
+    }
+    if (!fiveGate.hasCliBlock) {
+      issues.push('Belum memiliki blok perintah CLI MikroTik/Linux/Cisco (<pre><code>).');
+    }
+    if (!fiveGate.hasComparisonTable) {
+      issues.push('Belum memiliki tabel perbandingan teknis (<table>).');
+    }
+    for (const g of textGaps.slice(0, 3)) {
+      if (!issues.includes(g.reason)) issues.push(g.reason);
+    }
+    if (fiveGate.mcCount < 15 || fiveGate.breakdown.kualitasSoal < 20) {
+      issues.push(
+        `Bank Soal baru ${fiveGate.mcCount}/15 PG HOTS atau pembahasan/esai/praktik belum lengkap.`
+      );
+    }
+    if (issues.length === 0) {
+      issues.push(
+        `Skor tersimpan ${post.last_audit_score ?? currentScore}/100 perlu verifikasi & sinkronisasi ulang menuju 100/100.`
+      );
+    }
+
+    const activePillars: Array<{ id: Below100DivisionTarget; label: string }> = [];
+    if (needsMateri) activePillars.push({ id: 'materi_seo', label: 'Divisi Editor Materi & SEO' });
+    if (needsSvg) activePillars.push({ id: 'visual_svg', label: 'Divisi Visual & SVG Lab' });
+    if (needsQuiz) activePillars.push({ id: 'qa_bank_soal', label: 'Divisi Bank Soal' });
+
+    let recommendedDivision: Below100DivisionTarget = 'qa_auditor';
+    let recommendedDivisionLabel = 'Divisi AI QA Auditor';
+    let recommendedAction: Below100WorkSuggestion['recommendedAction'] = 'audit';
+
+    if (activePillars.length === 1) {
+      recommendedDivision = activePillars[0].id;
+      recommendedDivisionLabel = activePillars[0].label;
+      recommendedAction =
+        recommendedDivision === 'visual_svg'
+          ? 'fix_svg'
+          : recommendedDivision === 'qa_bank_soal'
+          ? 'bank_soal'
+          : 'optimize_materi_seo';
+    } else if (activePillars.length > 1) {
+      recommendedDivision = activePillars[0].id;
+      recommendedDivisionLabel = activePillars.map((p) => p.label.replace(/^Divisi\s+/, '')).join(' + ');
+      recommendedAction = 'five_gate_upgrade';
+    }
+
+    const suggestedInstruction =
+      activePillars.length > 1
+        ? `Tuntaskan ${post.meta.nomor_bab} (${post.meta.judul_bab}) dari ${currentScore}/100 menjadi 100/100 dengan memperbaiki: ${issues.slice(0, 4).join('; ')}`
+        : recommendedAction === 'fix_svg'
+        ? `Perbaiki diagram <svg> responsif ber-viewBox & caption pada ${post.meta.nomor_bab} (${post.meta.judul_bab}) via Divisi Visual & SVG Lab hingga 100/100.`
+        : recommendedAction === 'bank_soal'
+        ? `Lengkapi 15 Pilihan Ganda HOTS + pembahasan, 5 Esai, dan 2 Praktik pada ${post.meta.nomor_bab} (${post.meta.judul_bab}) via Divisi Bank Soal hingga 100/100.`
+        : recommendedAction === 'optimize_materi_seo'
+        ? `Perkaya struktur HTML, CLI <pre><code>, tabel <table>, 1.500–2.200 kata, contoh soal & SEO pada ${post.meta.nomor_bab} (${post.meta.judul_bab}) via Divisi Editor Materi & SEO hingga 100/100.`
+        : `Jalankan audit final cross-model dan sinkronkan skor 100/100 untuk ${post.meta.nomor_bab} (${post.meta.judul_bab}) ke Firebase Firestore.`;
+
+    suggestions.push({
+      chapterId: post.id,
+      nomorBab: post.meta.nomor_bab,
+      judulBab: post.meta.judul_bab,
+      mapel: post.meta.mapel,
+      currentScore,
+      proScore,
+      fiveGateScore,
+      unaudited,
+      targetScore: 100,
+      recommendedDivision,
+      recommendedDivisionLabel,
+      recommendedAction,
+      primaryIssue: issues[0],
+      issues: issues.slice(0, 5),
+      suggestedInstruction,
+      priorityRank: 0,
+    });
+  }
+
+  suggestions.sort((a, b) => {
+    if (a.unaudited !== b.unaudited) return a.unaudited ? 1 : -1;
+    return a.currentScore - b.currentScore;
+  });
+  suggestions.forEach((s, idx) => {
+    s.priorityRank = idx + 1;
+  });
+
+  return {
+    scannedAtIso: new Date().toISOString(),
+    totalChapters: posts.length,
+    perfectCount,
+    below100Count: suggestions.length,
+    unauditedCount,
+    roundNumber,
+    suggestions,
+  };
+}
+
 

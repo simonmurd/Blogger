@@ -1004,6 +1004,16 @@ async function startServer() {
     const legacyPosts = Array.isArray(body.legacyPosts)
       ? (body.legacyPosts as FiveGateLegacySource[]).slice(0, 20)
       : [];
+    const targetChapterIds = Array.isArray(body.targetChapterIds)
+      ? body.targetChapterIds.map(String).filter(Boolean).slice(0, 60)
+      : undefined;
+    const rawScanMode = typeof body.scanMode === 'string' ? body.scanMode : '';
+    const scanMode =
+      rawScanMode === 'auto_loop_100' ||
+      rawScanMode === 'audit_below_100' ||
+      rawScanMode === 'apply_suggestion'
+        ? rawScanMode
+        : undefined;
     const allowCrossProviderFailover = body.allowCrossProviderFailover !== false;
     const disabledSet = new Set(
       Array.isArray(body.disabledKeySlots) ? body.disabledKeySlots.map(String) : []
@@ -1047,6 +1057,8 @@ async function startServer() {
         activePostId,
         autoPilot,
         legacyPosts,
+        targetChapterIds,
+        scanMode,
         disabledSlots: disabledSet,
         allowCrossProviderFailover,
         svgSystemInstruction: SYSTEM_INSTRUCTION,

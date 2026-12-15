@@ -335,7 +335,48 @@ export type AgentRoleId =
   | 'qa_auditor'
   | 'fase_f_generator'
   | 'legacy_remaster'
+  | 'upgrade_to_100'
   | 'system';
+
+export type Below100DivisionTarget =
+  | 'visual_svg'
+  | 'materi_seo'
+  | 'qa_bank_soal'
+  | 'qa_auditor';
+
+export interface Below100WorkSuggestion {
+  chapterId: string;
+  nomorBab: string;
+  judulBab: string;
+  mapel: string;
+  currentScore: number;
+  proScore: number;
+  fiveGateScore: number;
+  unaudited: boolean;
+  targetScore: 100;
+  recommendedDivision: Below100DivisionTarget;
+  recommendedDivisionLabel: string;
+  recommendedAction:
+    | 'fix_svg'
+    | 'optimize_materi_seo'
+    | 'bank_soal'
+    | 'audit'
+    | 'five_gate_upgrade';
+  primaryIssue: string;
+  issues: string[];
+  suggestedInstruction: string;
+  priorityRank: number;
+}
+
+export interface Below100ScanSummary {
+  scannedAtIso: string;
+  totalChapters: number;
+  perfectCount: number;
+  below100Count: number;
+  unauditedCount: number;
+  roundNumber: number;
+  suggestions: Below100WorkSuggestion[];
+}
 
 export interface OrchestratorRetryItem {
   chapterId: string;

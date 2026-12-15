@@ -37,6 +37,7 @@ import {
 import type {
   AgentDelegationLog,
   ApiKeySlotMetadata,
+  Below100ScanSummary,
   CmsConnectionSettings,
   ErlanggaAuditNote,
   ErlanggaCmsPost,
@@ -70,7 +71,11 @@ import {
   revokeBloggerOAuthToken,
   type BloggerSelfBlogSummary,
 } from './utils/bloggerApi';
-import { auditRawBloggerPostHtml, buildProBloggerAuditReport } from './utils/cmsQaAudit';
+import {
+  auditRawBloggerPostHtml,
+  buildProBloggerAuditReport,
+  evaluateFiveGateQc,
+} from './utils/cmsQaAudit';
 import { sanitizeTheorySvg } from './utils/svgSanitizer';
 import {
   applyBankSoalToPost,
@@ -159,6 +164,10 @@ export default function App() {
   const [orchestratorUpdatedIds, setOrchestratorUpdatedIds] = useState<string[]>([]);
   const [orchestratorRetryQueue, setOrchestratorRetryQueue] = useState<OrchestratorRetryItem[]>([]);
   const [workforceRoster, setWorkforceRoster] = useState<WorkforceRosterSnapshot | null>(null);
+  const [below100Scan, setBelow100Scan] = useState<Below100ScanSummary | null>(null);
+  const [updatedScoreHistory, setUpdatedScoreHistory] = useState<
+    Record<string, { before: number; after: number }>
+  >({});
   const [autoPilotMode, setAutoPilotMode] = useState<boolean>(false);
   const orchestratorAbortRef = useRef<AbortController | null>(null);
 
@@ -1575,7 +1584,12 @@ export default function App() {
   const handleRunOrchestratorCommand = useCallback(
     async (
       command: string,
-      options?: { autoPilot?: boolean; includeLegacyBatch?: boolean }
+      options?: {
+        autoPilot?: boolean;
+        includeLegacyBatch?: boolean;
+        targetChapterIds?: string[];
+        scanMode?: 'auto_loop_100' | 'audit_below_100' | 'apply_suggestion';
+      }
     ) => {
       orchestratorAbortRef.current?.abort();
       const abortController = new AbortController();
@@ -1598,9 +1612,21 @@ export default function App() {
             }))
           : undefined;
 
+      const baselineScoreMap = new Map<string, number>();
+      for (const p of posts) {
+        const pro = buildProBloggerAuditReport(p).publicationScore;
+        const fiveGate = evaluateFiveGateQc(p).totalScore;
+        const score =
+          typeof p.last_audit_score === 'number'
+            ? Math.min(p.last_audit_score, pro, fiveGate)
+            : Math.min(pro, fiveGate);
+        baselineScoreMap.set(p.id, score);
+      }
+
       setIsOrchestrating(true);
       setOrchestratorSummary(null);
       setOrchestratorUpdatedIds([]);
+      setUpdatedScoreHistory({});
       setOrchestratorRetryQueue([]);
       setAgentLiveLogs([]);
 
@@ -1617,6 +1643,8 @@ export default function App() {
             allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
             autoPilot: effectiveAutoPilot,
             legacyPosts: legacyPayload,
+            targetChapterIds: options?.targetChapterIds,
+            scanMode: options?.scanMode,
           }),
         });
 
@@ -1641,6 +1669,7 @@ export default function App() {
             sourceModel?: string;
             retryQueue?: OrchestratorRetryItem[];
             workforce?: WorkforceRosterSnapshot;
+            scan?: Below100ScanSummary;
             message?: string;
           };
 
@@ -1652,10 +1681,16 @@ export default function App() {
             }
           } else if (evt.type === 'workforce' && evt.workforce) {
             setWorkforceRoster(evt.workforce);
+          } else if (evt.type === 'below100_scan' && evt.scan) {
+            setBelow100Scan(evt.scan);
           } else if (evt.type === 'retry_queue' && Array.isArray(evt.retryQueue)) {
             setOrchestratorRetryQueue(evt.retryQueue);
           } else if (evt.type === 'post_updated' && evt.post) {
             const normalized = normalizeLoadedCmsPost(evt.post) || evt.post;
+            const nextScore =
+              typeof normalized.last_audit_score === 'number'
+                ? normalized.last_audit_score
+                : buildProBloggerAuditReport(normalized).publicationScore;
             setPosts((prev) => {
               const exists = prev.some((p) => p.id === normalized.id);
               const next = exists
@@ -1667,6 +1702,13 @@ export default function App() {
             setOrchestratorUpdatedIds((prev) =>
               prev.includes(normalized.id) ? prev : [...prev, normalized.id]
             );
+            setUpdatedScoreHistory((prev) => ({
+              ...prev,
+              [normalized.id]: {
+                before: prev[normalized.id]?.before ?? baselineScoreMap.get(normalized.id) ?? 0,
+                after: nextScore,
+              },
+            }));
             if (normalized.blogger_post_id) {
               setScannedBloggerPosts((prev) =>
                 prev.map((s) =>
@@ -2214,6 +2256,8 @@ export default function App() {
                 firebaseStatus={firebaseStatus}
                 keyPoolSlots={keyPoolSlots}
                 workforceRoster={workforceRoster}
+                below100Scan={below100Scan}
+                updatedScoreHistory={updatedScoreHistory}
                 autoPilot={autoPilotMode}
                 scannedLegacyCount={scannedBloggerPosts.length}
                 liveLogs={agentLiveLogs}

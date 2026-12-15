@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import type {
   AgentDelegationLog,
   ApiKeySlotMetadata,
+  Below100ScanSummary,
   CmsConnectionSettings,
   ErlanggaCmsPost,
   FirebaseSyncStatus,
@@ -13,6 +14,7 @@ import {
   TJKT_FASE_F_CATALOG,
   matchCatalogItemToPost,
 } from '../../data/tjktFaseFCatalog';
+import { scanChaptersBelow100 } from '../../utils/cmsQaAudit';
 import {
   Bot,
   Play,
@@ -40,6 +42,8 @@ interface CmsOrchestratorTabProps {
   firebaseStatus: FirebaseSyncStatus;
   keyPoolSlots: ApiKeySlotMetadata[];
   workforceRoster?: WorkforceRosterSnapshot | null;
+  below100Scan?: Below100ScanSummary | null;
+  updatedScoreHistory?: Record<string, { before: number; after: number }>;
   autoPilot?: boolean;
   scannedLegacyCount?: number;
   liveLogs: AgentDelegationLog[];
@@ -50,7 +54,12 @@ interface CmsOrchestratorTabProps {
   retryQueue?: OrchestratorRetryItem[];
   onRunCommand: (
     command: string,
-    options?: { autoPilot?: boolean; includeLegacyBatch?: boolean }
+    options?: {
+      autoPilot?: boolean;
+      includeLegacyBatch?: boolean;
+      targetChapterIds?: string[];
+      scanMode?: 'auto_loop_100' | 'audit_below_100' | 'apply_suggestion';
+    }
   ) => Promise<void>;
   onStopCommand?: () => void;
   onToggleCrossProviderFailover: () => void;
@@ -61,7 +70,28 @@ interface CmsOrchestratorTabProps {
   onOpenKeySettings: () => void;
 }
 
-const EXAMPLE_COMMANDS: Array<{ label: string; prompt: string; includeLegacy?: boolean }> = [
+const AUTO_LOOP_100_PROMPT =
+  'Jalankan loop pemindaian dan perbaikan berkelanjutan untuk seluruh bab atau postingan tersimpan yang skornya masih di bawah 100/100 (termasuk skor 61, 62, 85, 89, 90, 95, maupun yang belum diaudit). Identifikasi kekurangan tiap item, delegasikan ke divisi terbaik (Visual & SVG Lab, Editor Materi & SEO, Bank Soal, atau AI QA Auditor) dengan Auto-Retry 4x lintas provider antar-putaran sampai tuntas 100/100, lalu simpan ke Firebase Firestore.';
+
+const AUDIT_BELOW_100_PROMPT =
+  'Audit & Saran Skor < 100: pindai seluruh bab dan postingan tersimpan, kelompokkan item berskor di bawah 100/100 atau yang belum diaudit, lalu tampilkan Kartu Saran Pekerjaan Prioritas beserta divisi spesialis terbaiknya.';
+
+const EXAMPLE_COMMANDS: Array<{
+  label: string;
+  prompt: string;
+  includeLegacy?: boolean;
+  scanMode?: 'auto_loop_100' | 'audit_below_100';
+}> = [
+  {
+    label: 'Auto-Tuntaskan Skor < 100',
+    prompt: AUTO_LOOP_100_PROMPT,
+    scanMode: 'auto_loop_100',
+  },
+  {
+    label: 'Audit & Saran Skor < 100',
+    prompt: AUDIT_BELOW_100_PROMPT,
+    scanMode: 'audit_below_100',
+  },
   {
     label: 'Mode Pabrik Konten (Auto-Pilot Fase F)',
     prompt:
@@ -92,6 +122,8 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
   firebaseStatus,
   keyPoolSlots,
   workforceRoster,
+  below100Scan,
+  updatedScoreHistory = {},
   autoPilot = false,
   scannedLegacyCount = 0,
   liveLogs,
@@ -110,6 +142,9 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
   onOpenKeySettings,
 }) => {
   const [commandInput, setCommandInput] = useState(EXAMPLE_COMMANDS[0].prompt);
+  const [selectedScanMode, setSelectedScanMode] = useState<
+    'auto_loop_100' | 'audit_below_100' | undefined
+  >(EXAMPLE_COMMANDS[0].scanMode);
   const [runError, setRunError] = useState<string | null>(null);
 
   const keySummary = useMemo(() => {
@@ -185,6 +220,11 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
     return out.slice(0, 120);
   }, [liveLogs, historyLogs]);
 
+  const liveBelow100Scan = useMemo(
+    () => scanChaptersBelow100(posts, below100Scan?.roundNumber || 1),
+    [posts, below100Scan?.roundNumber]
+  );
+
   const updatedPosts = useMemo(
     () => posts.filter((p) => updatedChapterIds.includes(p.id)),
     [posts, updatedChapterIds]
@@ -196,7 +236,10 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
     if (trimmed.length < 4 || isRunning) return;
     setRunError(null);
     try {
-      await onRunCommand(trimmed);
+      await onRunCommand(
+        trimmed,
+        selectedScanMode ? { scanMode: selectedScanMode } : undefined
+      );
     } catch (err: unknown) {
       setRunError(err instanceof Error ? err.message : 'Gagal menjalankan Kepala Agen AI CMS.');
     }
@@ -236,6 +279,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
     visual_svg: 'Divisi Visual & SVG Lab',
     qa_bank_soal: 'Divisi Bank Soal',
     qa_auditor: 'Divisi AI QA Auditor',
+    upgrade_to_100: 'Peningkatan Skor -> 100',
     fase_f_generator: 'Produksi 5-Gate Fase F',
     legacy_remaster: 'Modernisasi Blogger Lama',
     system: 'Sistem Firestore',
@@ -426,23 +470,36 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
           id="orchestrator-command"
           rows={3}
           value={commandInput}
-          onChange={(e) => setCommandInput(e.target.value)}
+          onChange={(e) => {
+            setCommandInput(e.target.value);
+            setSelectedScanMode(undefined);
+          }}
           placeholder='Contoh: "Buatkan semua bab yang belum dibuat di Buku 3 Fase F lewat 5 Gerbang QC, lalu simpan ke Firebase"'
           className="w-full rounded-xl bg-slate-950 border border-slate-800 focus:border-cyan-500 focus:outline-none p-3.5 text-xs sm:text-sm text-slate-100 placeholder-slate-500 leading-relaxed"
         />
 
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] text-slate-400 font-medium">Preset perintah:</span>
-          {EXAMPLE_COMMANDS.map((ex) => (
-            <button
-              key={ex.label}
-              type="button"
-              onClick={() => setCommandInput(ex.prompt)}
-              className="px-2.5 py-1 rounded-md border border-slate-800 bg-slate-950 hover:bg-slate-800 text-[11px] text-slate-300 hover:text-white transition-colors"
-            >
-              {ex.label}
-            </button>
-          ))}
+          {EXAMPLE_COMMANDS.map((ex) => {
+            const isActivePreset = commandInput.trim() === ex.prompt.trim();
+            return (
+              <button
+                key={ex.label}
+                type="button"
+                onClick={() => {
+                  setCommandInput(ex.prompt);
+                  setSelectedScanMode(ex.scanMode);
+                }}
+                className={`px-2.5 py-1 rounded-md border text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+                  isActivePreset
+                    ? 'border-cyan-600 bg-cyan-950/60 text-cyan-200 font-semibold'
+                    : 'border-slate-800 bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-white'
+                }`}
+              >
+                {ex.label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -599,6 +656,159 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
         )}
       </form>
 
+      {/* Kartu Saran Pekerjaan Prioritas (Skor < 100/100) */}
+      <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-cyan-400" />
+              Kartu Saran Pekerjaan Prioritas (Skor &lt; 100/100)
+            </h3>
+            <p className="text-xs text-slate-400 flex flex-wrap items-center gap-2 tabular-nums">
+              <span>
+                Perlu Perbaikan:{' '}
+                <strong className={liveBelow100Scan.below100Count > 0 ? 'text-amber-300' : 'text-emerald-400'}>
+                  {liveBelow100Scan.below100Count} bab
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Tuntas 100/100:{' '}
+                <strong className="text-emerald-400">
+                  {liveBelow100Scan.perfectCount}/{liveBelow100Scan.totalChapters}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Belum Diaudit: <strong className="text-slate-200">{liveBelow100Scan.unauditedCount}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Putaran Aktif: <strong className="text-cyan-300">#{liveBelow100Scan.roundNumber}</strong>
+              </span>
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isRunning || keyPoolSlots.filter((s) => s.configuredOnServer).length === 0}
+              onClick={() => {
+                setCommandInput(AUDIT_BELOW_100_PROMPT);
+                setSelectedScanMode('audit_below_100');
+                setRunError(null);
+                void onRunCommand(AUDIT_BELOW_100_PROMPT, {
+                  scanMode: 'audit_below_100',
+                }).catch((err: unknown) =>
+                  setRunError(err instanceof Error ? err.message : 'Gagal memindai item skor < 100.')
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
+              Pindai &amp; Buat Saran Ulang
+            </button>
+
+            {liveBelow100Scan.below100Count > 0 && (
+              <button
+                type="button"
+                disabled={isRunning || keySummary.totalConfigured === 0}
+                onClick={() => {
+                  setCommandInput(AUTO_LOOP_100_PROMPT);
+                  setSelectedScanMode('auto_loop_100');
+                  setRunError(null);
+                  void onRunCommand(AUTO_LOOP_100_PROMPT, {
+                    scanMode: 'auto_loop_100',
+                  }).catch((err: unknown) =>
+                    setRunError(err instanceof Error ? err.message : 'Gagal menjalankan putaran perbaikan.')
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-bold text-white whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                {below100Scan || updatedChapterIds.length > 0
+                  ? 'Lanjutkan Putaran Berikutnya'
+                  : 'Terapkan Semua Saran & Tuntaskan (< 100)'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {liveBelow100Scan.below100Count === 0 ? (
+          <div className="rounded-lg border border-emerald-800/60 bg-emerald-950/35 px-4 py-3 text-xs text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>
+              Seluruh {liveBelow100Scan.totalChapters} bab tersimpan sudah mencapai skor sempurna 100/100 pada Audit Pro Blogger &amp; 5 Gerbang Erlangga.
+            </span>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/75 max-h-[380px] overflow-y-auto">
+            {liveBelow100Scan.suggestions.map((s) => (
+              <div
+                key={s.chapterId}
+                className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[11px] font-bold text-cyan-300 tabular-nums">
+                      #{s.priorityRank}
+                    </span>
+                    <span className="font-bold text-white truncate">
+                      {s.nomorBab} · {s.judulBab}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+                    <span className={s.currentScore < 80 ? 'font-bold text-rose-400' : 'font-bold text-amber-300'}>
+                      Skor {s.currentScore}/100 → Target 100/100
+                    </span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span className="text-slate-400">
+                      {s.unaudited ? 'Belum Diaudit' : `Pro ${s.proScore} · 5-Gate ${s.fiveGateScore}`}
+                    </span>
+                    <span className="text-slate-600" aria-hidden="true">·</span>
+                    <span className="font-semibold text-cyan-300">
+                      Saran: {s.recommendedDivisionLabel}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    {s.issues.slice(0, 2).join(' · ')}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isRunning || keySummary.totalConfigured === 0}
+                    onClick={() => {
+                      setCommandInput(s.suggestedInstruction);
+                      setSelectedScanMode(undefined);
+                      setRunError(null);
+                      void onRunCommand(s.suggestedInstruction, {
+                        targetChapterIds: [s.chapterId],
+                        scanMode: 'apply_suggestion',
+                      }).catch((err: unknown) =>
+                        setRunError(err instanceof Error ? err.message : 'Gagal menerapkan saran perbaikan.')
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-700/70 bg-cyan-950/50 hover:bg-cyan-900/60 disabled:opacity-50 text-[11px] font-semibold text-cyan-200 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <Play className="w-3 h-3" />
+                    Terapkan Saran &amp; Kerjakan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenChapterQa(s.chapterId)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[11px] font-semibold text-slate-200 whitespace-nowrap shrink-0"
+                  >
+                    Cek QA
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Live Delegation Activity Log + Updated Chapters */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <section className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
@@ -667,18 +877,22 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5 max-h-[520px] overflow-y-auto">
-              {updatedPosts.map((p) => (
-                <div
-                  key={p.id}
-                  className="rounded-lg border border-slate-800 bg-slate-950/75 p-3 space-y-2 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-cyan-300">{p.meta.nomor_bab}</span>
-                    <span className="font-bold tabular-nums text-emerald-400">
-                      Skor {p.last_audit_score ?? '-'} / 100
-                    </span>
-                  </div>
-                  <div className="font-bold text-white line-clamp-2">{p.meta.judul_bab}</div>
+              {updatedPosts.map((p) => {
+                const delta = updatedScoreHistory[p.id];
+                return (
+                  <div
+                    key={p.id}
+                    className="rounded-lg border border-slate-800 bg-slate-950/75 p-3 space-y-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-cyan-300">{p.meta.nomor_bab}</span>
+                      <span className="font-bold tabular-nums text-emerald-400">
+                        {delta
+                          ? `Skor ${delta.before} → ${p.last_audit_score ?? delta.after}/100`
+                          : `Skor ${p.last_audit_score ?? '-'} / 100`}
+                      </span>
+                    </div>
+                    <div className="font-bold text-white line-clamp-2">{p.meta.judul_bab}</div>
                   <div className="flex items-center gap-2 pt-1">
                     <button
                       type="button"
@@ -697,7 +911,8 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
