@@ -5,6 +5,8 @@ import {
   auditRawBloggerPostHtml,
   buildProBloggerAuditReport,
   buildScore100ActionPlan,
+  countPostWords,
+  evaluateFiveGateQc,
 } from './cmsQaAudit';
 import { INITIAL_ERLANGGA_POSTS } from '../data/erlanggaInitialPosts';
 
@@ -143,4 +145,101 @@ test('buildScore100ActionPlan flags short contoh_soal, incomplete PG/Esai, and m
   assert.ok(plan.gaps.some((g) => g.fixTool === 'ai_bank_soal' && g.section.includes('Ulangan Akhir Bab')));
   assert.ok(plan.gaps.some((g) => g.fixTool === 'ai_bank_soal' && g.section.includes('Tugas Praktik')));
 });
+
+test('evaluateFiveGateQc enforces >= 95 threshold, CLI/table/SVG/15-MCQ checks, and transitions from REVISI_REDAKSI to LOLOS_TERBIT', () => {
+  const incomplete = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
+  incomplete.ulangan_akhir.pilihan_ganda = incomplete.ulangan_akhir.pilihan_ganda.slice(0, 5);
+  const weakQc = evaluateFiveGateQc(incomplete);
+  assert.equal(weakQc.editorialStatus, 'REVISI_REDAKSI');
+  assert.equal(weakQc.passed, false);
+  assert.ok(weakQc.totalScore < 95);
+
+  const filler = Array.from({ length: 520 }, (_, i) => `konfigurasi${i}`).join(' ');
+  const fullPost = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
+  fullPost.meta.kd_pengetahuan = '3.5 Menerapkan routing dinamis OSPF dan VLAN pada jaringan sekolah.';
+  fullPost.meta.kd_keterampilan = '4.5 Mengonfigurasi routing dinamis OSPF multi-area pada router.';
+  fullPost.pendahuluan = {
+    teks_pengantar:
+      'Dalam operasional jaringan kampus dan perusahaan modern, administrator menghadapi trafik multi-gedung yang menuntut konvergensi cepat dan segmentasi aman.',
+    pertanyaan_pemantik: 'Bagaimana router menentukan jalur terbaik secara otomatis saat satu link fiber optik terputus?',
+  };
+  fullPost.sub_bab = ['A', 'B', 'C'].map((kode) => ({
+    kode_sub: kode,
+    judul_sub: `Implementasi Sub-Bab ${kode} Jaringan MikroTik & Linux`,
+    uraian_html: `<h3>Konsep & Implementasi ${kode}</h3><p>${filler}</p><ul><li>Segmentasi VLAN terkelola</li><li>Redundansi gateway OSPF</li></ul><table><tr><th>Parameter</th><th>Nilai</th></tr><tr><td>Area</td><td>0.0.0.0</td></tr></table><pre><code>/routing ospf instance add name=default router-id=10.10.10.1</code></pre>`,
+    info_tik: 'Pastikan router-id selalu memakai alamat loopback agar tidak berubah saat interface fisik down.',
+    arti_kata: [{ istilah: 'OSPF', definisi: 'Open Shortest Path First protokol link-state IGP.' }],
+    contoh_soal: {
+      soal: 'Hitung cost OSPF untuk tautan FastEthernet 100 Mbps dengan reference bandwidth 100 Mbps.',
+      penyelesaian: 'Cost = 100 / 100 = 1, sehingga jalur dipilih sebagai rute prioritas utama.',
+    },
+    zona_aktivitas: {
+      uji_pengetahuan: ['Jelaskan perbedaan Area 0 backbone dan standard area pada OSPF.'],
+      praktikum: ['Konfigurasikan OSPF pada dua router MikroTik di topologi lab.'],
+      eksperimen: [],
+    },
+  }));
+  fullPost.rangkuman = [
+    'OSPF memakai algoritma Dijkstra untuk menghitung jalur terpendek.',
+    'Area 0 wajib menjadi backbone penghubung seluruh area non-backbone.',
+    'Router ID sebaiknya dikonfigurasi statis pada interface bridge loopback.',
+    'Verifikasi neighbor adjacency dilakukan melalui tabel neighbor dan LSA.',
+  ];
+  fullPost.visual_assets = [
+    {
+      id: 'vis-hero-ospf',
+      placement: 'hero',
+      target_sub_kode: 'hero',
+      type: 'SVG',
+      judul: 'Topologi OSPF Multi-Area',
+      caption: 'Arsitektur backbone Area 0 menghubungkan router gedung A dan B.',
+      svg_code: '<svg viewBox="0 0 800 360" xmlns="http://www.w3.org/2000/svg"><rect x="10" y="10" width="120" height="50"/></svg>',
+      token_cost: 0,
+    },
+  ];
+  fullPost.ulangan_akhir = {
+    pilihan_ganda: Array.from({ length: 15 }, (_, idx) => ({
+      nomor: idx + 1,
+      pertanyaan: `Soal HOTS #${idx + 1}: Ketika status neighbor OSPF tertahan di EXSTART, penyebab yang paling tepat adalah?`,
+      opsi: [
+        'Ketidakcocokan ukuran MTU antar interface router yang terhubung',
+        'Kabel UTP terlalu pendek di bawah 1 meter',
+        'DNS server belum diaktifkan di komputer klien',
+        'DHCP lease time terlalu lama',
+        'MAC address switch bersifat statis',
+      ],
+      kunci: 'a',
+      pembahasan: 'Pertukaran paket Database Description pada fase EXSTART gagal jika MTU kedua sisi berbeda.',
+    })),
+    esai: [
+      { nomor: 1, pertanyaan: 'Jelaskan fungsi DR/BDR pada segmen multi-access.', kunci_jawaban: 'Mengurangi pertukaran LSA penuh antar seluruh router.' },
+      { nomor: 2, pertanyaan: 'Mengapa loopback dipakai sebagai Router-ID?', kunci_jawaban: 'Interface loopback selalu UP selama router menyala.' },
+      { nomor: 3, pertanyaan: 'Bagaimana menguji konvergensi OSPF?', kunci_jawaban: 'Lakukan failover link dan amati waktu pemulihan tabel routing.' },
+    ],
+    praktik: 'Bangun topologi 3 router OSPF Area 0 dan dokumentasikan output routing ospf neighbor.',
+    praktik_detail: [
+      {
+        nomor: 1,
+        judul: 'Lab OSPF 3 Router',
+        instruksi: 'Konfigurasikan OSPF Area 0 antar 3 router MikroTik.',
+        panduan_kerja: 'Atur IP point-to-point, aktifkan network OSPF, dan verifikasi tabel neighbor.',
+        rubrik_penilaian: 'Neighbor state FULL (50%), uji ping/traceroute failover (50%).',
+      },
+    ],
+  };
+
+  assert.ok(countPostWords(fullPost) >= 1500);
+  const passedQc = evaluateFiveGateQc(fullPost, {
+    writerEngine: 'groq',
+    writerSlotId: 'OPENAI_KEY_5',
+    auditorEngine: 'gemini',
+    auditorSlotId: 'GEMINI_KEY_1',
+  });
+  assert.equal(passedQc.totalScore, 100);
+  assert.equal(passedQc.editorialStatus, 'LOLOS_TERBIT');
+  assert.equal(passedQc.passed, true);
+  assert.equal(passedQc.gates.every((g) => g.passed), true);
+  assert.equal(passedQc.auditorEngine, 'gemini');
+});
+
 

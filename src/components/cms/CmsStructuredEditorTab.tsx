@@ -14,6 +14,7 @@ import {
   parsePraktikStringToTasks,
   type GenerateBankSoalPayload,
 } from '../../utils/bankSoalGenerator';
+import { FiveGateQcCard } from './FiveGateQcCard';
 import {
   Wand2,
   Save,
@@ -35,6 +36,7 @@ import {
 interface CmsStructuredEditorTabProps {
   post: ErlanggaCmsPost;
   isPublishing: boolean;
+  isRunningFiveGate?: boolean;
   suggestedAiPrompt?: string | null;
   onConsumeSuggestedPrompt?: () => void;
   onChangePost: (updated: ErlanggaCmsPost) => void;
@@ -48,6 +50,8 @@ interface CmsStructuredEditorTabProps {
     payload: GenerateBankSoalPayload
   ) => Promise<{ ulanganAkhir: ErlanggaUlanganAkhir; ringkasanCakupan: string; modelUsed: string }>;
   onOpenBankSoal?: () => void;
+  onRunFiveGateQc?: (post: ErlanggaCmsPost) => Promise<void>;
+  onOpenLegacyDiff?: (post: ErlanggaCmsPost) => void;
 }
 
 const TARGETED_QUICK_PROMPTS = [
@@ -60,6 +64,7 @@ const TARGETED_QUICK_PROMPTS = [
 export const CmsStructuredEditorTab: React.FC<CmsStructuredEditorTabProps> = ({
   post,
   isPublishing,
+  isRunningFiveGate = false,
   suggestedAiPrompt,
   onConsumeSuggestedPrompt,
   onChangePost,
@@ -68,6 +73,8 @@ export const CmsStructuredEditorTab: React.FC<CmsStructuredEditorTabProps> = ({
   onTargetedEditAi,
   onGenerateBankSoal,
   onOpenBankSoal,
+  onRunFiveGateQc,
+  onOpenLegacyDiff,
 }) => {
   const [activeSubIdx, setActiveSubIdx] = useState(0);
   const [previewMode, setPreviewMode] = useState<'visual' | 'html'>('visual');
@@ -467,6 +474,14 @@ export const CmsStructuredEditorTab: React.FC<CmsStructuredEditorTabProps> = ({
           )}
         </form>
       </div>
+
+      {/* Kartu Rapor QC 5 Gerbang Standar Buku Erlangga */}
+      <FiveGateQcCard
+        post={post}
+        isRunning={isRunningFiveGate}
+        onRunFiveGateQc={onRunFiveGateQc}
+        onOpenLegacyDiff={onOpenLegacyDiff}
+      />
 
       {/* Main Split Workspace: Structured Form (Left) + Live Blogger Preview (Right) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">

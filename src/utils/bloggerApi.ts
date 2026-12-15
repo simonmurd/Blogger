@@ -148,6 +148,7 @@ export async function publishOrUpdateBloggerPost(params: {
   blogId: string;
   accessToken: string;
   postData: ErlanggaCmsPost;
+  preserveLegacyMetadata?: boolean;
 }): Promise<{ id: string; url: string; updated: string; mode: 'created' | 'updated' }> {
   const cleanBlogId = String(params.blogId || '').trim();
   if (!/^[a-zA-Z0-9_-]{3,40}$/.test(cleanBlogId)) {
@@ -158,7 +159,10 @@ export async function publishOrUpdateBloggerPost(params: {
   }
 
   const renderedHtml = renderToBloggerHTML(params.postData);
-  const fullTitle = `${params.postData.meta.nomor_bab ? `${params.postData.meta.nomor_bab} — ` : ''}${params.postData.meta.judul_bab}`.trim();
+  const fullTitle =
+    params.preserveLegacyMetadata || params.postData.meta.nomor_bab === 'Artikel Pro'
+      ? String(params.postData.meta.judul_bab || '').trim()
+      : `${params.postData.meta.nomor_bab ? `${params.postData.meta.nomor_bab} — ` : ''}${params.postData.meta.judul_bab}`.trim();
   const existingPostId = String(params.postData.blogger_post_id || '').trim();
   const isUpdate = Boolean(existingPostId);
 
@@ -166,19 +170,36 @@ export async function publishOrUpdateBloggerPost(params: {
     ? `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(cleanBlogId)}/posts/${encodeURIComponent(existingPostId)}`
     : `https://www.googleapis.com/blogger/v3/blogs/${encodeURIComponent(cleanBlogId)}/posts/`;
 
+  const mergedLabels = Array.from(
+    new Set([
+      ...(params.postData.last_audit_report?.legacySnapshot?.originalLabels || []),
+      ...(params.postData.meta.labels || []),
+    ])
+  ).filter(Boolean);
+
+  const legacyPublished =
+    params.postData.meta.legacy_published_at ||
+    params.postData.last_audit_report?.legacySnapshot?.originalPublished;
+
+  const bodyPayload: Record<string, unknown> = {
+    kind: 'blogger#post',
+    blog: { id: cleanBlogId },
+    title: fullTitle,
+    content: renderedHtml,
+    labels: mergedLabels,
+  };
+  if (isUpdate && legacyPublished) {
+    bodyPayload.published = legacyPublished;
+  }
+
+  // PATCH preserves original Blogger permalink/URL, publish date, and unedited metadata
   const response = await fetch(endpoint, {
-    method: isUpdate ? 'PUT' : 'POST',
+    method: isUpdate ? 'PATCH' : 'POST',
     headers: {
       Authorization: `Bearer ${params.accessToken}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      kind: 'blogger#post',
-      blog: { id: cleanBlogId },
-      title: fullTitle,
-      content: renderedHtml,
-      labels: params.postData.meta.labels || [],
-    }),
+    body: JSON.stringify(bodyPayload),
   });
 
   const payload = (await response.json().catch(() => ({}))) as {
@@ -287,6 +308,50 @@ export async function fetchBloggerPostsBatch(params: {
   return {
     items,
     nextPageToken: payload.nextPageToken ? String(payload.nextPageToken) : undefined,
+  };
+}
+
+export async function fetchBloggerXmlFeed(params: {
+  blogUrl?: string;
+  startIndex?: number;
+  maxResults?: number;
+}) {
+  const resp = await fetch('/api/blogger/fetch-xml-feed', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      blogUrl: params.blogUrl || 'https://www.simonmurd.com',
+      startIndex: params.startIndex || 1,
+      maxResults: params.maxResults || 10,
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    blogTitle?: string;
+    totalResults?: number;
+    startIndex?: number;
+    items?: Array<{
+      bloggerPostId: string;
+      title: string;
+      url: string;
+      published: string;
+      updated: string;
+      labels: string[];
+      contentHtml: string;
+      sourceKind: 'xml_feed';
+      report: import('../types/erlanggaCms').ProBloggerAuditReport;
+      aiAudited: boolean;
+    }>;
+    error?: string;
+  };
+  if (!resp.ok || !Array.isArray(data.items)) {
+    throw new Error(data.error || `Gagal menarik XML feed Blogger (HTTP ${resp.status}).`);
+  }
+  return {
+    blogTitle: data.blogTitle || 'simonmurd.com',
+    totalResults: Number(data.totalResults || data.items.length),
+    startIndex: Number(data.startIndex || 1),
+    items: data.items,
   };
 }
 

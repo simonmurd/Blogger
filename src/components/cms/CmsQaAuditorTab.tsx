@@ -12,6 +12,7 @@ import {
   buildScore100ActionPlan,
   runDeterministicErlanggaAudit,
 } from '../../utils/cmsQaAudit';
+import { FiveGateQcCard } from './FiveGateQcCard';
 import {
   ShieldCheck,
   RefreshCw,
@@ -33,10 +34,15 @@ interface CmsQaAuditorTabProps {
   post: ErlanggaCmsPost;
   inspectedBloggerPost: ScannedBloggerPostItem | null;
   isPublishing: boolean;
+  isRunningFiveGate?: boolean;
+  isRemasteringLegacy?: boolean;
   onClearInspectedBloggerPost: () => void;
   onChangePost: (updated: ErlanggaCmsPost) => void;
   onSavePost: (postToSave: ErlanggaCmsPost) => Promise<void>;
   onPublishToBlogger: (postToPublish: ErlanggaCmsPost) => Promise<void>;
+  onRunFiveGateQc?: (post: ErlanggaCmsPost) => Promise<void>;
+  onRemasterScannedBloggerPost?: (item: ScannedBloggerPostItem) => Promise<void>;
+  onOpenLegacyDiff?: (post: ErlanggaCmsPost) => void;
   onRunAuditQa: (postData: ErlanggaCmsPost) => Promise<{
     overallSummary: string;
     completedRubrics: number;
@@ -91,10 +97,15 @@ export const CmsQaAuditorTab: React.FC<CmsQaAuditorTabProps> = ({
   post,
   inspectedBloggerPost,
   isPublishing,
+  isRunningFiveGate = false,
+  isRemasteringLegacy = false,
   onClearInspectedBloggerPost,
   onChangePost,
   onSavePost,
   onPublishToBlogger,
+  onRunFiveGateQc,
+  onRemasterScannedBloggerPost,
+  onOpenLegacyDiff,
   onRunAuditQa,
   onRunRawBloggerAuditAi,
   onTargetedEditAi,
@@ -557,9 +568,29 @@ export const CmsQaAuditorTab: React.FC<CmsQaAuditorTabProps> = ({
                 <ExternalLink className="w-3 h-3" />
               </a>
             )}
+            {onRemasterScannedBloggerPost && (
+              <button
+                type="button"
+                disabled={isRemasteringLegacy || isImportingDraft}
+                onClick={() => void onRemasterScannedBloggerPost(inspectedBloggerPost)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+              >
+                {isRemasteringLegacy ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    Memodernisasi (5 Gerbang)...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Modernisasi Standar Buku Pro
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
-              disabled={isImportingDraft}
+              disabled={isImportingDraft || isRemasteringLegacy}
               onClick={() => void handleImportInspectedToStudio()}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white"
             >
@@ -694,6 +725,15 @@ export const CmsQaAuditorTab: React.FC<CmsQaAuditorTabProps> = ({
           <RefreshCw className="w-4 h-4 animate-spin text-cyan-400 shrink-0" />
           <span>{optimizeStageText}</span>
         </div>
+      )}
+
+      {!isInspectingRaw && (
+        <FiveGateQcCard
+          post={post}
+          isRunning={isRunningFiveGate}
+          onRunFiveGateQc={onRunFiveGateQc}
+          onOpenLegacyDiff={onOpenLegacyDiff}
+        />
       )}
 
       {!isInspectingRaw && (

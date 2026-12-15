@@ -169,3 +169,33 @@ test('buildFaseFCatalogPlan maps missing Fase F chapters per book, targets Bab 9
   assert.equal(fullBatch.tasks.length, 45);
 });
 
+test('AiKeyPoolManager.getWorkforceRosterSnapshot computes hadir/cooldown/offline counts and assigns 4 divisions with cross-model auditor', () => {
+  const pool = new AiKeyPoolManager({
+    GEMINI_KEY_1: 'AIzaGeminiWriterSlot11111111',
+    OPENAI_KEY_5: 'gsk_GroqVisualSlot5555555555',
+    OPENAI_KEY_6: 'sk-or-v1-OpenRouterSoal666666',
+    CLAUDE_KEY_1: 'cohere-fake-or-key777777777',
+    OPENAI_KEY_1: 'sk-proj-disabled-key11111111',
+  });
+
+  pool.markSlotFailure('OPENAI_KEY_1', 429, 'Rate limit exceeded per minute');
+  pool.markSlotFailure('CLAUDE_KEY_1', 401, 'Invalid API key');
+
+  const roster = pool.getWorkforceRosterSnapshot();
+  assert.equal(roster.totalConfigured, 5);
+  assert.equal(roster.hadirCount, 3);
+  assert.equal(roster.cooldownCount, 1);
+  assert.equal(roster.offlineCount, 1);
+  assert.equal(roster.divisions.length, 4);
+
+  const materiDiv = roster.divisions.find((d) => d.divisionId === 'materi_seo');
+  const auditorDiv = roster.divisions.find((d) => d.divisionId === 'qa_auditor');
+  assert.ok(materiDiv && materiDiv.assignedSlots.length >= 1);
+  assert.ok(auditorDiv && auditorDiv.assignedSlots.length >= 1);
+  assert.notEqual(
+    materiDiv.assignedSlots[0].engine,
+    auditorDiv.assignedSlots[0].engine
+  );
+});
+
+

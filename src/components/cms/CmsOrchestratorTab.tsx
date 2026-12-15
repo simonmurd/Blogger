@@ -6,6 +6,7 @@ import type {
   ErlanggaCmsPost,
   FirebaseSyncStatus,
   OrchestratorRetryItem,
+  WorkforceRosterSnapshot,
 } from '../../types/erlanggaCms';
 import {
   TJKT_FASE_F_BOOKS,
@@ -27,6 +28,9 @@ import {
   ArrowRightLeft,
   Database,
   ExternalLink,
+  Users,
+  Zap,
+  Globe,
 } from 'lucide-react';
 
 interface CmsOrchestratorTabProps {
@@ -35,40 +39,49 @@ interface CmsOrchestratorTabProps {
   settings: CmsConnectionSettings;
   firebaseStatus: FirebaseSyncStatus;
   keyPoolSlots: ApiKeySlotMetadata[];
+  workforceRoster?: WorkforceRosterSnapshot | null;
+  autoPilot?: boolean;
+  scannedLegacyCount?: number;
   liveLogs: AgentDelegationLog[];
   historyLogs: AgentDelegationLog[];
   isRunning: boolean;
   runSummary: string | null;
   updatedChapterIds: string[];
   retryQueue?: OrchestratorRetryItem[];
-  onRunCommand: (command: string) => Promise<void>;
+  onRunCommand: (
+    command: string,
+    options?: { autoPilot?: boolean; includeLegacyBatch?: boolean }
+  ) => Promise<void>;
   onStopCommand?: () => void;
   onToggleCrossProviderFailover: () => void;
+  onToggleAutoPilot?: () => void;
+  onRefreshWorkforce?: () => void;
   onOpenChapterEditor: (postId: string) => void;
   onOpenChapterQa: (postId: string) => void;
   onOpenKeySettings: () => void;
 }
 
-const EXAMPLE_COMMANDS: Array<{ label: string; prompt: string }> = [
+const EXAMPLE_COMMANDS: Array<{ label: string; prompt: string; includeLegacy?: boolean }> = [
+  {
+    label: 'Mode Pabrik Konten (Auto-Pilot Fase F)',
+    prompt:
+      'Mode Pabrik Konten (Auto-Pilot): kerjakan semua bab yang belum dibuat di Kerangka Kurikulum Fase F (Buku 1 sampai Buku 5) melewati QC 5 Gerbang (wajib skor >= 95/100) lalu simpan ke Firebase Firestore.',
+  },
   {
     label: 'Lengkapi Sisa Buku 3 Fase F',
     prompt:
-      'Buatkan semua bab yang belum dibuat di Buku 3 Fase F (termasuk perbaiki Bab 9 Buku 3), lengkapi diagram SVG dan 15 soal QA, lalu simpan otomatis ke Firebase Firestore.',
+      'Buatkan semua bab yang belum dibuat di Buku 3 Fase F (termasuk perbaiki Bab 9 Buku 3) lewat Alur 5 Gerbang Erlangga, lengkapi SVG dan 15 soal HOTS, lalu simpan otomatis ke Firebase Firestore.',
   },
   {
-    label: 'Generate Massal Semua Sisa 45 Bab Fase F',
+    label: 'Modernisasi Postingan Lama Blogger',
     prompt:
-      'Baca status 45 bab Kerangka Kurikulum Fase F (Buku 1 sampai Buku 5), susun semua bab yang masih Belum dibuat secara berurutan dengan rotasi lintas provider, buat SVG + 15 soal QA, lalu simpan ke Firebase.',
+      'Modernisasi semua postingan lama Blogger yang sudah dipindai menjadi Standar Buku Pro 5 Gerbang tanpa mengubah URL asli, label lama, maupun tanggal terbit.',
+    includeLegacy: true,
   },
   {
     label: 'Audit Kelas X + SVG + Soal',
     prompt:
       'Audit semua bab kelas X yang skornya di bawah 90, perbaiki visual SVG-nya pakai agen visual, buatkan soal baru pakai pool aktif, lalu simpan ke Firebase.',
-  },
-  {
-    label: 'Optimasi Bab Aktif + SVG Baru',
-    prompt:
-      'Audit bab aktif saat ini, perbaiki materi, SEO, dan contoh kasusnya, lalu perbarui diagram SVG hero.',
   },
 ];
 
@@ -78,6 +91,9 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
   settings,
   firebaseStatus,
   keyPoolSlots,
+  workforceRoster,
+  autoPilot = false,
+  scannedLegacyCount = 0,
   liveLogs,
   historyLogs,
   isRunning,
@@ -87,6 +103,8 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
   onRunCommand,
   onStopCommand,
   onToggleCrossProviderFailover,
+  onToggleAutoPilot,
+  onRefreshWorkforce,
   onOpenChapterEditor,
   onOpenChapterQa,
   onOpenKeySettings,
@@ -103,18 +121,27 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
         s.status !== 'quota_limited'
     );
     const activeVerified = usable.filter((s) => s.status === 'active');
+    const cooldownSlots = keyPoolSlots.filter(
+      (s) => s.configuredOnServer && s.status === 'quota_limited'
+    );
+    const offlineSlots = keyPoolSlots.filter(
+      (s) => s.configuredOnServer && (!s.enabled || s.status === 'invalid')
+    );
     const engineSet = new Set(
       (activeVerified.length > 0 ? activeVerified : usable)
         .map((s) => (s.detectedEngine || s.provider).toUpperCase())
         .filter(Boolean)
     );
     return {
+      hadirCount: workforceRoster?.hadirCount ?? usable.length,
+      cooldownCount: workforceRoster?.cooldownCount ?? cooldownSlots.length,
+      offlineCount: workforceRoster?.offlineCount ?? offlineSlots.length,
       usableCount: usable.length,
       activeCount: activeVerified.length,
-      totalConfigured: keyPoolSlots.filter((s) => s.configuredOnServer).length,
+      totalConfigured: workforceRoster?.totalConfigured ?? keyPoolSlots.filter((s) => s.configuredOnServer).length,
       enginesText: Array.from(engineSet).join(', ') || 'Gemini',
     };
-  }, [keyPoolSlots]);
+  }, [keyPoolSlots, workforceRoster]);
 
   const faseFProgress = useMemo(() => {
     const matchedIds = new Set<string>();
@@ -205,10 +232,12 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
 
   const roleLabelMap: Record<string, string> = {
     orchestrator: 'Kepala Agen (Orchestrator)',
-    materi_seo: 'Agen Materi & SEO',
-    visual_svg: 'Agen Visual & SVG Lab',
-    qa_bank_soal: 'Agen QA Auditor & Bank Soal',
-    fase_f_generator: 'Agen Generator Fase F',
+    materi_seo: 'Divisi Editor Materi & SEO',
+    visual_svg: 'Divisi Visual & SVG Lab',
+    qa_bank_soal: 'Divisi Bank Soal',
+    qa_auditor: 'Divisi AI QA Auditor',
+    fase_f_generator: 'Produksi 5-Gate Fase F',
+    legacy_remaster: 'Modernisasi Blogger Lama',
     system: 'Sistem Firestore',
   };
 
@@ -255,6 +284,86 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
           </button>
         </div>
 
+        {/* Live Workforce Attendance Board + 4 Divisions */}
+        <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="font-bold text-slate-100 flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-cyan-400" />
+                Absensi Tim Worker API Key:
+              </span>
+              <span className="font-semibold text-emerald-400 tabular-nums">
+                Hadir (ONLINE): {keySummary.hadirCount}
+              </span>
+              <span className="text-slate-700" aria-hidden="true">·</span>
+              <span className="font-semibold text-amber-300 tabular-nums">
+                Cooldown (429): {keySummary.cooldownCount}
+              </span>
+              <span className="text-slate-700" aria-hidden="true">·</span>
+              <span className="font-semibold text-slate-400 tabular-nums">
+                Offline: {keySummary.offlineCount}
+              </span>
+            </div>
+
+            {onRefreshWorkforce && (
+              <button
+                type="button"
+                onClick={onRefreshWorkforce}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-800 bg-slate-900 hover:bg-slate-800 text-[11px] font-medium text-slate-300 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-3 h-3 text-cyan-400" />
+                Segarkan Absensi
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 text-xs">
+            {(
+              workforceRoster?.divisions || [
+                {
+                  divisionId: 'materi_seo',
+                  title: 'Divisi Editor Materi & SEO',
+                  subtitle: 'Narasi Erlangga 1.500–2.200 kata & CLI',
+                  assignedSlots: [],
+                },
+                {
+                  divisionId: 'visual_svg',
+                  title: 'Divisi Studio Visual & SVG Lab',
+                  subtitle: 'Diagram <svg> topologi responsif',
+                  assignedSlots: [],
+                },
+                {
+                  divisionId: 'qa_bank_soal',
+                  title: 'Divisi Bank Soal',
+                  subtitle: '15 soal HOTS (C1–C5) & pembahasan',
+                  assignedSlots: [],
+                },
+                {
+                  divisionId: 'qa_auditor',
+                  title: 'Divisi AI QA Auditor',
+                  subtitle: 'Sidang Redaksi cross-model (≥ 95)',
+                  assignedSlots: [],
+                },
+              ]
+            ).map((div) => (
+              <div
+                key={div.divisionId}
+                className="rounded-lg border border-slate-800 bg-slate-900/75 p-3 space-y-1.5"
+              >
+                <div className="font-bold text-slate-100 text-xs">{div.title}</div>
+                <div className="text-[11px] text-slate-400 leading-snug">{div.subtitle}</div>
+                <div className="text-[11px] font-mono text-cyan-300 truncate pt-0.5">
+                  {div.assignedSlots.length > 0
+                    ? div.assignedSlots
+                        .map((w) => `${w.engine}:${w.slotId.replace(/_KEY_/, '#')}`)
+                        .join(', ')
+                    : 'Menunggu kunci Hadir'}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
         {/* Fase F 5-Book · 45-Chapter Direct Visibility Strip */}
         <div className="rounded-lg border border-slate-800 bg-slate-950/75 p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -266,7 +375,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
               </span>
             </span>
             <span className="text-[11px] text-slate-400">
-              Klik buku di bawah untuk mengisi prompt susun otomatis
+              Klik buku untuk mengisi perintah atau jalankan Mode Pabrik Konten (Auto-Pilot)
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
@@ -277,7 +386,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
                 disabled={isRunning}
                 onClick={() =>
                   setCommandInput(
-                    `Buatkan semua bab yang belum dibuat di Buku ${b.bookNumber} Fase F (lengkap Materi + Diagram SVG + 15 Soal QA), lalu simpan ke Firebase Firestore.`
+                    `Buatkan semua bab yang belum dibuat di Buku ${b.bookNumber} Fase F melewati QC 5 Gerbang (wajib skor >= 95/100, SVG & 15 soal HOTS), lalu simpan ke Firebase Firestore.`
                   )
                 }
                 className="rounded-lg border border-slate-800 bg-slate-900/80 hover:border-cyan-700 hover:bg-slate-900 px-3 py-2 text-left transition-colors disabled:opacity-50"
@@ -290,37 +399,6 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
             ))}
           </div>
         </div>
-
-        {/* Sub-Agents Overview */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
-            <div className="font-bold text-cyan-300 flex items-center gap-1.5">
-              <BookOpen className="w-3.5 h-3.5" />
-              Agen Materi &amp; SEO
-            </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Menyusun bab baru Fase F, uraian HTML semantik, studi kasus TJKT, dan SEO dengan 4x auto-retry lintas provider.
-            </p>
-          </div>
-          <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
-            <div className="font-bold text-amber-300 flex items-center gap-1.5">
-              <Wand2 className="w-3.5 h-3.5" />
-              Agen Visual &amp; SVG Lab
-            </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Merakit diagram topologi/konsep vektor &lt;svg&gt; adaptif Dark/Light Mode &amp; menyaring keamanan markup otomatis.
-            </p>
-          </div>
-          <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-1">
-            <div className="font-bold text-emerald-300 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Agen QA Auditor &amp; Bank Soal
-            </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Menyusun paket 15+ soal evaluasi (10 PG, 5 Esai berubrik, 2 Proyek) &amp; mengaudit skor kelayakan 0–100 sebelum simpan.
-            </p>
-          </div>
-        </div>
       </section>
 
       {/* Command Input Form */}
@@ -331,11 +409,17 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label htmlFor="orchestrator-command" className="text-sm font-bold text-white flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-cyan-400" />
-            Perintah Bahasa Alami untuk Kepala Agen
+            Perintah Bahasa Alami &amp; Pabrik Konten (5-Gate Pipeline)
           </label>
-          <span className="text-[11px] text-slate-400 tabular-nums">
-            Bab aktif: <strong className="text-slate-200">{activePost.meta.nomor_bab}</strong> · Total {posts.length} bab di workspace
-          </span>
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 tabular-nums">
+            <span>
+              Bab aktif: <strong className="text-slate-200">{activePost.meta.nomor_bab}</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Postingan lama terdeteksi: <strong className="text-cyan-300">{scannedLegacyCount}</strong>
+            </span>
+          </div>
         </div>
 
         <textarea
@@ -343,12 +427,12 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
           rows={3}
           value={commandInput}
           onChange={(e) => setCommandInput(e.target.value)}
-          placeholder='Contoh: "Buatkan semua bab yang belum dibuat di Buku 3 Fase F, atau generate ulang Bab 9 Buku 3 lalu simpan ke Firebase"'
+          placeholder='Contoh: "Buatkan semua bab yang belum dibuat di Buku 3 Fase F lewat 5 Gerbang QC, lalu simpan ke Firebase"'
           className="w-full rounded-xl bg-slate-950 border border-slate-800 focus:border-cyan-500 focus:outline-none p-3.5 text-xs sm:text-sm text-slate-100 placeholder-slate-500 leading-relaxed"
         />
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-slate-400 font-medium">Contoh perintah:</span>
+          <span className="text-[11px] text-slate-400 font-medium">Preset perintah:</span>
           {EXAMPLE_COMMANDS.map((ex) => (
             <button
               key={ex.label}
@@ -362,20 +446,37 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <button
-            type="button"
-            onClick={onToggleCrossProviderFailover}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
-              settings.allowCrossProviderFailover !== false
-                ? 'border-emerald-800 bg-emerald-950/40 text-emerald-300'
-                : 'border-slate-800 bg-slate-950 text-slate-400'
-            }`}
-          >
-            <ArrowRightLeft className="w-3.5 h-3.5" />
-            {settings.allowCrossProviderFailover !== false
-              ? 'Auto-Failover Lintas Provider: Aktif'
-              : 'Auto-Failover Lintas Provider: Nonaktif'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onToggleCrossProviderFailover}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                settings.allowCrossProviderFailover !== false
+                  ? 'border-emerald-800 bg-emerald-950/40 text-emerald-300'
+                  : 'border-slate-800 bg-slate-950 text-slate-400'
+              }`}
+            >
+              <ArrowRightLeft className="w-3.5 h-3.5" />
+              {settings.allowCrossProviderFailover !== false
+                ? 'Auto-Failover Lintas Provider: Aktif'
+                : 'Auto-Failover Lintas Provider: Nonaktif'}
+            </button>
+
+            {onToggleAutoPilot && (
+              <button
+                type="button"
+                onClick={onToggleAutoPilot}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  autoPilot
+                    ? 'border-cyan-700 bg-cyan-950/60 text-cyan-200'
+                    : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Zap className="w-3.5 h-3.5" />
+                {autoPilot ? 'Mode Paralel 2x: Aktif' : 'Mode Paralel 2x: Nonaktif'}
+              </button>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {isRunning && onStopCommand && (
@@ -386,6 +487,47 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 Hentikan Eksekusi
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={isRunning || keySummary.totalConfigured === 0}
+              onClick={() => {
+                const autoPrompt =
+                  'Mode Pabrik Konten (Auto-Pilot): kerjakan semua sisa bab Fase F (Buku 1 sampai Buku 5) melewati QC 5 Gerbang Erlangga (wajib >= 95/100) secara paralel & simpan ke Firebase Firestore.';
+                setCommandInput(autoPrompt);
+                setRunError(null);
+                void onRunCommand(autoPrompt, { autoPilot: true }).catch((err: unknown) =>
+                  setRunError(err instanceof Error ? err.message : 'Gagal menjalankan Auto-Pilot.')
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-cyan-700/70 bg-cyan-950/50 hover:bg-cyan-900/60 disabled:opacity-50 text-xs font-bold text-cyan-200 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Zap className="w-4 h-4 text-cyan-400" />
+              Mode Pabrik Konten (Auto-Pilot)
+            </button>
+
+            {scannedLegacyCount > 0 && (
+              <button
+                type="button"
+                disabled={isRunning || keySummary.totalConfigured === 0}
+                onClick={() => {
+                  const legacyPrompt =
+                    'Modernisasi semua postingan lama Blogger yang sudah dipindai menjadi Standar Buku Pro 5 Gerbang tanpa mengubah URL asli, label lama, maupun tanggal terbit.';
+                  setCommandInput(legacyPrompt);
+                  setRunError(null);
+                  void onRunCommand(legacyPrompt, {
+                    autoPilot: true,
+                    includeLegacyBatch: true,
+                  }).catch((err: unknown) =>
+                    setRunError(err instanceof Error ? err.message : 'Gagal menjalankan modernisasi massal.')
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-emerald-700/70 bg-emerald-950/40 hover:bg-emerald-900/50 disabled:opacity-50 text-xs font-bold text-emerald-200 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                Modernisasi {scannedLegacyCount} Postingan Lama
               </button>
             )}
 

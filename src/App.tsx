@@ -15,6 +15,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { CmsQaAuditorTab } from './components/cms/CmsQaAuditorTab';
 import { CmsBankAndSettingsTab } from './components/cms/CmsBankAndSettingsTab';
 import { CmsOrchestratorTab } from './components/cms/CmsOrchestratorTab';
+import { LegacyRemasterDiffModal } from './components/cms/LegacyRemasterDiffModal';
 import {
   FIREBASE_APP_CONFIG,
   firebaseAuth,
@@ -47,6 +48,7 @@ import type {
   ProBloggerAuditReport,
   ScannedBloggerPostItem,
   VisualStudioHandoffPayload,
+  WorkforceRosterSnapshot,
 } from './types/erlanggaCms';
 import {
   deletePostInAppsScript,
@@ -61,6 +63,7 @@ import {
 } from './utils/appsScriptSync';
 import {
   fetchBloggerPostsBatch,
+  fetchBloggerXmlFeed,
   fetchUserBloggerBlogs,
   publishOrUpdateBloggerPost,
   requestBloggerOAuthToken,
@@ -155,6 +158,8 @@ export default function App() {
   const [orchestratorSummary, setOrchestratorSummary] = useState<string | null>(null);
   const [orchestratorUpdatedIds, setOrchestratorUpdatedIds] = useState<string[]>([]);
   const [orchestratorRetryQueue, setOrchestratorRetryQueue] = useState<OrchestratorRetryItem[]>([]);
+  const [workforceRoster, setWorkforceRoster] = useState<WorkforceRosterSnapshot | null>(null);
+  const [autoPilotMode, setAutoPilotMode] = useState<boolean>(false);
   const orchestratorAbortRef = useRef<AbortController | null>(null);
 
   // Google Identity Services OAuth token kept strictly in React memory (never persisted)
@@ -163,14 +168,20 @@ export default function App() {
   const [isAuthenticatingOAuth, setIsAuthenticatingOAuth] = useState<boolean>(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
 
-  // Safe Read-Only Batch Blogger Audit Scanner + Quick Handoffs
+  // Safe Read-Only Batch Blogger Audit Scanner + Quick Handoffs + 5-Gate & Legacy Remastering
   const [scannedBloggerPosts, setScannedBloggerPosts] = useState<ScannedBloggerPostItem[]>([]);
   const [bloggerBatchNextToken, setBloggerBatchNextToken] = useState<string | undefined>(undefined);
   const [isScanningBloggerBatch, setIsScanningBloggerBatch] = useState<boolean>(false);
+  const [isFetchingXmlFeed, setIsFetchingXmlFeed] = useState<boolean>(false);
+  const [xmlFeedNextIndex, setXmlFeedNextIndex] = useState<number>(1);
   const [bloggerScanError, setBloggerScanError] = useState<string | null>(null);
   const [inspectedBloggerPost, setInspectedBloggerPost] = useState<ScannedBloggerPostItem | null>(null);
   const [visualHandoff, setVisualHandoff] = useState<VisualStudioHandoffPayload | null>(null);
   const [editorSuggestedPrompt, setEditorSuggestedPrompt] = useState<string | null>(null);
+  const [isRunningFiveGate, setIsRunningFiveGate] = useState<boolean>(false);
+  const [isProducingFiveGate, setIsProducingFiveGate] = useState<boolean>(false);
+  const [remasteringLegacyId, setRemasteringLegacyId] = useState<string | null>(null);
+  const [diffModalPostId, setDiffModalPostId] = useState<string | null>(null);
 
   // Transient notification banner (replaces alert/popup)
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -190,9 +201,15 @@ export default function App() {
       try {
         const qs = disabledList.length > 0 ? `?disabled=${encodeURIComponent(disabledList.join(','))}` : '';
         const resp = await fetch(`/api/ai/keys/status${qs}`);
-        const data = (await resp.json().catch(() => ({}))) as { slots?: ApiKeySlotMetadata[] };
+        const data = (await resp.json().catch(() => ({}))) as {
+          slots?: ApiKeySlotMetadata[];
+          workforce?: WorkforceRosterSnapshot;
+        };
         if (resp.ok && Array.isArray(data.slots)) {
           setKeyPoolSlots(data.slots);
+          if (data.workforce) {
+            setWorkforceRoster(data.workforce);
+          }
           setGeminiConfigured(
             data.slots.some((s) => s.provider === 'gemini' && s.configuredOnServer)
           );
@@ -205,6 +222,23 @@ export default function App() {
     },
     [settings.disabledKeySlots]
   );
+
+  const refreshWorkforceRoster = useCallback(async () => {
+    try {
+      const disabledList = settings.disabledKeySlots || [];
+      const qs =
+        disabledList.length > 0 ? `?disabled=${encodeURIComponent(disabledList.join(','))}` : '';
+      const resp = await fetch(`/api/ai/keys/workforce${qs}`);
+      const data = (await resp.json().catch(() => ({}))) as {
+        workforce?: WorkforceRosterSnapshot;
+      };
+      if (resp.ok && data.workforce) {
+        setWorkforceRoster(data.workforce);
+      }
+    } catch {
+      // ignore transient workforce poll failure
+    }
+  }, [settings.disabledKeySlots]);
 
   // Check server-side AI key pool & Firestore connection on mount
   useEffect(() => {
@@ -896,6 +930,193 @@ export default function App() {
     [bloggerAccessToken, bloggerBatchNextToken, settings.bloggerBlogId, showToast]
   );
 
+  const handleFetchBloggerXmlFeed = useCallback(
+    async (blogUrl = 'https://www.simonmurd.com', loadNextPage = false) => {
+      setBloggerScanError(null);
+      setIsFetchingXmlFeed(true);
+      try {
+        const startIdx = loadNextPage ? xmlFeedNextIndex : 1;
+        const result = await fetchBloggerXmlFeed({
+          blogUrl,
+          startIndex: startIdx,
+          maxResults: 10,
+        });
+        setScannedBloggerPosts((prev) =>
+          loadNextPage
+            ? [
+                ...prev,
+                ...result.items.filter(
+                  (a) => !prev.some((existing) => existing.bloggerPostId === a.bloggerPostId)
+                ),
+              ]
+            : result.items
+        );
+        setXmlFeedNextIndex(startIdx + Math.max(1, result.items.length));
+        showToast(
+          'success',
+          `${result.items.length} postingan lama berhasil ditarik dari XML feed ${result.blogTitle || blogUrl}.`
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Gagal menarik XML feed Blogger.';
+        setBloggerScanError(msg);
+        showToast('error', msg);
+      } finally {
+        setIsFetchingXmlFeed(false);
+      }
+    },
+    [showToast, xmlFeedNextIndex]
+  );
+
+  const handleRunFiveGateQc = useCallback(
+    async (targetPost: ErlanggaCmsPost) => {
+      setIsRunningFiveGate(true);
+      try {
+        const resp = await fetch('/api/cms/five-gate-produce', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            existingPost: targetPost,
+            disabledKeySlots: settings.disabledKeySlots || [],
+            allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          post?: ErlanggaCmsPost;
+          fiveGateQc?: { totalScore?: number; editorialStatus?: string };
+          workforce?: WorkforceRosterSnapshot;
+          error?: string;
+        };
+        if (!resp.ok || !data.post) {
+          throw new Error(data.error || `Gagal menjalankan Sidang Redaksi 5 Gerbang (HTTP ${resp.status}).`);
+        }
+        const normalized = normalizeLoadedCmsPost(data.post) || data.post;
+        await handleSavePost(normalized);
+        if (data.workforce) setWorkforceRoster(data.workforce);
+        const finalScore = data.fiveGateQc?.totalScore ?? normalized.last_audit_score ?? 0;
+        const passed = finalScore >= 95;
+        showToast(
+          passed ? 'success' : 'error',
+          passed
+            ? `QC 5 Gerbang tuntas: skor ${finalScore}/100 (Lolos Terbit Standar Erlangga) dan tersimpan.`
+            : `QC 5 Gerbang selesai: skor ${finalScore}/100 (Revisi Redaksi < 95). Cek Kartu Rapor QC.`
+        );
+      } catch (err: unknown) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Gagal menjalankan QC 5 Gerbang.'
+        );
+      } finally {
+        setIsRunningFiveGate(false);
+      }
+    },
+    [handleSavePost, settings.allowCrossProviderFailover, settings.disabledKeySlots, showToast]
+  );
+
+  const handleProduceFiveGateFromRaw = useCallback(
+    async (params: { title: string; mapel: string; rawMaterial: string }) => {
+      setIsProducingFiveGate(true);
+      try {
+        const resp = await fetch('/api/cms/five-gate-produce', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: params.title,
+            mapel: params.mapel,
+            rawMaterial: params.rawMaterial,
+            disabledKeySlots: settings.disabledKeySlots || [],
+            allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          post?: ErlanggaCmsPost;
+          fiveGateQc?: { totalScore?: number };
+          workforce?: WorkforceRosterSnapshot;
+          error?: string;
+        };
+        if (!resp.ok || !data.post) {
+          throw new Error(data.error || `Gagal memproduksi artikel 5 Gerbang (HTTP ${resp.status}).`);
+        }
+        const normalized = normalizeLoadedCmsPost(data.post) || data.post;
+        await handleSavePost(normalized);
+        handleUpdateSettings({ ...settings, activePostId: normalized.id });
+        if (data.workforce) setWorkforceRoster(data.workforce);
+        setCmsTab('editor');
+        showToast(
+          'success',
+          `Artikel baru "${normalized.meta.judul_bab}" selesai melewati 5 Gerbang (Skor ${data.fiveGateQc?.totalScore ?? normalized.last_audit_score ?? 0}/100).`
+        );
+      } finally {
+        setIsProducingFiveGate(false);
+      }
+    },
+    [handleSavePost, handleUpdateSettings, settings, showToast]
+  );
+
+  const handleRemasterLegacyPost = useCallback(
+    async (item: ScannedBloggerPostItem) => {
+      setRemasteringLegacyId(item.bloggerPostId);
+      try {
+        const resp = await fetch('/api/cms/remaster-legacy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            legacyPost: {
+              id: item.bloggerPostId,
+              title: item.title,
+              url: item.url,
+              published: item.published,
+              labels: item.labels,
+              contentHtml: item.contentHtml,
+              originalScore: item.report.publicationScore,
+            },
+            disabledKeySlots: settings.disabledKeySlots || [],
+            allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          post?: ErlanggaCmsPost;
+          fiveGateQc?: { totalScore?: number };
+          workforce?: WorkforceRosterSnapshot;
+          error?: string;
+        };
+        if (!resp.ok || !data.post) {
+          throw new Error(data.error || `Gagal memodernisasi postingan Blogger (HTTP ${resp.status}).`);
+        }
+        const normalized = normalizeLoadedCmsPost(data.post) || data.post;
+        await handleSavePost(normalized);
+        handleUpdateSettings({ ...settings, activePostId: normalized.id });
+        setScannedBloggerPosts((prev) =>
+          prev.map((s) =>
+            s.bloggerPostId === item.bloggerPostId ? { ...s, remasteredPostId: normalized.id } : s
+          )
+        );
+        if (inspectedBloggerPost?.bloggerPostId === item.bloggerPostId) {
+          setInspectedBloggerPost(null);
+        }
+        if (data.workforce) setWorkforceRoster(data.workforce);
+        setDiffModalPostId(normalized.id);
+        showToast(
+          'success',
+          `Modernisasi selesai: skor naik ke ${data.fiveGateQc?.totalScore ?? normalized.last_audit_score ?? 0}/100 dengan permalink & tanggal asli tetap terjaga.`
+        );
+      } catch (err: unknown) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Gagal memodernisasi postingan Blogger.'
+        );
+      } finally {
+        setRemasteringLegacyId(null);
+      }
+    },
+    [
+      handleSavePost,
+      handleUpdateSettings,
+      inspectedBloggerPost?.bloggerPostId,
+      settings,
+      showToast,
+    ]
+  );
+
   // Server QA Audit (Structured CMS Post)
   const handleRunAuditQa = useCallback(
     async (
@@ -1298,11 +1519,17 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ disabledKeySlots: settings.disabledKeySlots || [] }),
       });
-      const data = (await resp.json().catch(() => ({}))) as { slots?: ApiKeySlotMetadata[] };
+      const data = (await resp.json().catch(() => ({}))) as {
+        slots?: ApiKeySlotMetadata[];
+        workforce?: WorkforceRosterSnapshot;
+      };
       if (!resp.ok || !Array.isArray(data.slots)) {
         throw new Error('Gagal menguji slot API key.');
       }
       setKeyPoolSlots(data.slots);
+      if (data.workforce) {
+        setWorkforceRoster(data.workforce);
+      }
       const user = firebaseAuth.currentUser;
       if (user && user.emailVerified) {
         await saveCmsSettingsToFirestore({
@@ -1346,10 +1573,30 @@ export default function App() {
 
   // Kepala Agen AI CMS (Master Orchestrator) Execution + Live NDJSON Stream + Firestore Persistence
   const handleRunOrchestratorCommand = useCallback(
-    async (command: string) => {
+    async (
+      command: string,
+      options?: { autoPilot?: boolean; includeLegacyBatch?: boolean }
+    ) => {
       orchestratorAbortRef.current?.abort();
       const abortController = new AbortController();
       orchestratorAbortRef.current = abortController;
+
+      const effectiveAutoPilot = options?.autoPilot ?? autoPilotMode;
+      const shouldIncludeLegacy =
+        Boolean(options?.includeLegacyBatch) ||
+        /postingan lama|legacy|simonmurd\.com|modernisasi/i.test(command);
+      const legacyPayload =
+        shouldIncludeLegacy && scannedBloggerPosts.length > 0
+          ? scannedBloggerPosts.slice(0, 12).map((item) => ({
+              id: item.bloggerPostId,
+              title: item.title,
+              url: item.url,
+              published: item.published,
+              labels: item.labels,
+              contentHtml: item.contentHtml,
+              originalScore: item.report.publicationScore,
+            }))
+          : undefined;
 
       setIsOrchestrating(true);
       setOrchestratorSummary(null);
@@ -1368,6 +1615,8 @@ export default function App() {
             activePostId: activePost?.id,
             disabledKeySlots: settings.disabledKeySlots || [],
             allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+            autoPilot: effectiveAutoPilot,
+            legacyPosts: legacyPayload,
           }),
         });
 
@@ -1391,6 +1640,7 @@ export default function App() {
             post?: ErlanggaCmsPost;
             sourceModel?: string;
             retryQueue?: OrchestratorRetryItem[];
+            workforce?: WorkforceRosterSnapshot;
             message?: string;
           };
 
@@ -1400,6 +1650,8 @@ export default function App() {
             if (currentUser && currentUser.emailVerified && logItem.status !== 'running') {
               void appendAgentLogToFirestore(currentUser.uid, logItem).catch(() => undefined);
             }
+          } else if (evt.type === 'workforce' && evt.workforce) {
+            setWorkforceRoster(evt.workforce);
           } else if (evt.type === 'retry_queue' && Array.isArray(evt.retryQueue)) {
             setOrchestratorRetryQueue(evt.retryQueue);
           } else if (evt.type === 'post_updated' && evt.post) {
@@ -1415,6 +1667,15 @@ export default function App() {
             setOrchestratorUpdatedIds((prev) =>
               prev.includes(normalized.id) ? prev : [...prev, normalized.id]
             );
+            if (normalized.blogger_post_id) {
+              setScannedBloggerPosts((prev) =>
+                prev.map((s) =>
+                  s.bloggerPostId === normalized.blogger_post_id
+                    ? { ...s, remasteredPostId: normalized.id }
+                    : s
+                )
+              );
+            }
             if (currentUser && currentUser.emailVerified) {
               await saveChapterToFirestore({
                 uid: currentUser.uid,
@@ -1465,7 +1726,7 @@ export default function App() {
         setIsOrchestrating(false);
       }
     },
-    [activePost?.id, posts, refreshKeyPoolStatus, settings, showToast]
+    [activePost?.id, autoPilotMode, posts, refreshKeyPoolStatus, scannedBloggerPosts, settings, showToast]
   );
 
   // Legacy Theme XML Handlers
@@ -1874,6 +2135,13 @@ export default function App() {
                 firebaseStatus={firebaseStatus}
                 questionBankCount={firestoreQuestions.length}
                 onFirebaseSignIn={handleFirebaseSignIn}
+                isFetchingXmlFeed={isFetchingXmlFeed}
+                onFetchBloggerXmlFeed={handleFetchBloggerXmlFeed}
+                remasteringPostId={remasteringLegacyId}
+                onRemasterLegacyPost={handleRemasterLegacyPost}
+                onOpenLegacyDiff={(targetPost) => setDiffModalPostId(targetPost.id)}
+                isProducingFiveGate={isProducingFiveGate}
+                onProduceFiveGateFromRaw={handleProduceFiveGateFromRaw}
               />
             )}
 
@@ -1881,6 +2149,7 @@ export default function App() {
               <CmsStructuredEditorTab
                 post={activePost}
                 isPublishing={isPublishingBlogger}
+                isRunningFiveGate={isRunningFiveGate}
                 suggestedAiPrompt={editorSuggestedPrompt}
                 onConsumeSuggestedPrompt={() => setEditorSuggestedPrompt(null)}
                 onChangePost={handleChangeActivePost}
@@ -1889,6 +2158,8 @@ export default function App() {
                 onTargetedEditAi={handleTargetedEditAi}
                 onGenerateBankSoal={handleGenerateBankSoal}
                 onOpenBankSoal={() => setCmsTab('settings')}
+                onRunFiveGateQc={handleRunFiveGateQc}
+                onOpenLegacyDiff={(targetPost) => setDiffModalPostId(targetPost.id)}
               />
             )}
 
@@ -1909,10 +2180,15 @@ export default function App() {
                 post={activePost}
                 inspectedBloggerPost={inspectedBloggerPost}
                 isPublishing={isPublishingBlogger}
+                isRunningFiveGate={isRunningFiveGate}
+                isRemasteringLegacy={Boolean(remasteringLegacyId)}
                 onClearInspectedBloggerPost={() => setInspectedBloggerPost(null)}
                 onChangePost={handleChangeActivePost}
                 onSavePost={handleSavePost}
                 onPublishToBlogger={handlePublishToBlogger}
+                onRunFiveGateQc={handleRunFiveGateQc}
+                onRemasterScannedBloggerPost={handleRemasterLegacyPost}
+                onOpenLegacyDiff={(targetPost) => setDiffModalPostId(targetPost.id)}
                 onRunAuditQa={handleRunAuditQa}
                 onRunRawBloggerAuditAi={handleRunRawBloggerAuditAi}
                 onTargetedEditAi={handleTargetedEditAi}
@@ -1937,6 +2213,9 @@ export default function App() {
                 settings={settings}
                 firebaseStatus={firebaseStatus}
                 keyPoolSlots={keyPoolSlots}
+                workforceRoster={workforceRoster}
+                autoPilot={autoPilotMode}
+                scannedLegacyCount={scannedBloggerPosts.length}
                 liveLogs={agentLiveLogs}
                 historyLogs={agentHistoryLogs}
                 isRunning={isOrchestrating}
@@ -1951,6 +2230,8 @@ export default function App() {
                     allowCrossProviderFailover: settings.allowCrossProviderFailover === false,
                   })
                 }
+                onToggleAutoPilot={() => setAutoPilotMode((prev) => !prev)}
+                onRefreshWorkforce={() => void refreshWorkforceRoster()}
                 onOpenChapterEditor={(postId) => {
                   handleSelectPost(postId);
                   setCmsTab('editor');
@@ -2063,8 +2344,18 @@ export default function App() {
         )}
       </main>
 
-      {/* Guide Modal */}
+      {/* Guide Modal & Legacy Remaster Split Diff Modal */}
       <BloggerGuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
+      <LegacyRemasterDiffModal
+        post={posts.find((p) => p.id === diffModalPostId) || null}
+        isPublishing={isPublishingBlogger}
+        onClose={() => setDiffModalPostId(null)}
+        onOpenEditor={(postId) => {
+          handleSelectPost(postId);
+          setCmsTab('editor');
+        }}
+        onPublishToBlogger={handlePublishToBlogger}
+      />
     </div>
   );
 }

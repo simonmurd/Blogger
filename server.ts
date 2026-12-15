@@ -13,6 +13,10 @@ import {
 } from './server/aiKeyPool.ts';
 import { runMultiAgentOrchestration } from './server/agentOrchestrator.ts';
 import { generateCompleteFaseFChapter } from './server/faseFGenerator.ts';
+import {
+  runFiveGateErlanggaPipeline,
+  type FiveGateLegacySource,
+} from './server/fiveGatePipeline.ts';
 import { sanitizeTheorySvg } from './src/utils/svgSanitizer.ts';
 import {
   stripHtmlToTheoryText,
@@ -22,6 +26,7 @@ import {
   validateBloggerPostUrl,
   isPrivateOrReservedIp,
   extractBloggerPostFromHtml,
+  inferTheoryCategory,
 } from './src/utils/bloggerUrlExtractor.ts';
 import {
   normalizeBloggerHtmlToPro,
@@ -882,6 +887,22 @@ async function startServer() {
     res.json({
       ok: true,
       slots: sharedAiKeyPool.getStatusSnapshot(disabledSet),
+      workforce: sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSet),
+    });
+  });
+
+  app.get('/api/ai/keys/workforce', (req, res) => {
+    const rawDisabled = typeof req.query.disabled === 'string' ? req.query.disabled : '';
+    const disabledSet = new Set(
+      rawDisabled
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    );
+    res.json({
+      ok: true,
+      workforce: sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSet),
+      slots: sharedAiKeyPool.getStatusSnapshot(disabledSet),
     });
   });
 
@@ -892,7 +913,11 @@ async function startServer() {
       : [];
     const disabledSet = new Set(disabledList);
     const slots = await sharedAiKeyPool.testAllConfiguredKeys(disabledSet);
-    res.json({ ok: true, slots });
+    res.json({
+      ok: true,
+      slots,
+      workforce: sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSet),
+    });
   });
 
   app.post('/api/ai/openai/chat', async (req, res) => {
@@ -975,6 +1000,10 @@ async function startServer() {
     const command = sanitizePromptText(body.command, 1500);
     const posts = Array.isArray(body.posts) ? (body.posts as ErlanggaCmsPost[]) : [];
     const activePostId = sanitizePromptText(body.activePostId, 128) || undefined;
+    const autoPilot = Boolean(body.autoPilot);
+    const legacyPosts = Array.isArray(body.legacyPosts)
+      ? (body.legacyPosts as FiveGateLegacySource[]).slice(0, 20)
+      : [];
     const allowCrossProviderFailover = body.allowCrossProviderFailover !== false;
     const disabledSet = new Set(
       Array.isArray(body.disabledKeySlots) ? body.disabledKeySlots.map(String) : []
@@ -984,7 +1013,12 @@ async function startServer() {
       res.status(400).json({ error: 'Perintah untuk Kepala Agen AI CMS wajib diisi (minimal 4 karakter).' });
       return;
     }
-    if (posts.length === 0 && !/\b(fase\s*f|buku\s*[1-5]|45\s*bab|kerangka\s*kurikulum)\b/i.test(command)) {
+    if (
+      posts.length === 0 &&
+      legacyPosts.length === 0 &&
+      !autoPilot &&
+      !/\b(fase\s*f|buku\s*[1-5]|45\s*bab|kerangka\s*kurikulum)\b/i.test(command)
+    ) {
       res.status(400).json({ error: 'Daftar bab CMS tidak boleh kosong.' });
       return;
     }
@@ -1011,6 +1045,8 @@ async function startServer() {
         command,
         posts,
         activePostId,
+        autoPilot,
+        legacyPosts,
         disabledSlots: disabledSet,
         allowCrossProviderFailover,
         svgSystemInstruction: SYSTEM_INSTRUCTION,
@@ -2809,6 +2845,331 @@ async function startServer() {
       });
     } catch (err: unknown) {
       sendGeminiErrorResponse(res, 'api/cms/generate-chapter', err, 'Gagal membuat artikel bab otomatis dari AI');
+    }
+  });
+
+  app.post('/api/cms/five-gate-produce', async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const disabledSlots = new Set(
+      Array.isArray(body.disabledKeySlots) ? body.disabledKeySlots.map(String) : []
+    );
+
+    if (!sharedAiKeyPool.hasAnyUsableSmartKey(disabledSlots)) {
+      res.status(503).json({
+        error: 'Belum ada API key AI yang aktif di Settings > Secrets server.',
+      });
+      return;
+    }
+
+    const existingPost =
+      body.existingPost && typeof body.existingPost === 'object'
+        ? (body.existingPost as ErlanggaCmsPost)
+        : undefined;
+    const rawMaterial = sanitizePromptText(body.rawMaterial, 14000);
+    const title =
+      sanitizePromptText(body.title, 220) ||
+      existingPost?.meta?.judul_bab ||
+      (rawMaterial ? rawMaterial.split(/\r?\n/)[0].slice(0, 120) : '');
+    const mapel =
+      sanitizePromptText(body.mapel, 180) ||
+      existingPost?.meta?.mapel ||
+      'TJKT Fase F (SMK)';
+    const nomorBab =
+      sanitizePromptText(body.nomorBab, 40) ||
+      existingPost?.meta?.nomor_bab ||
+      'Bab 1';
+    const bookTitle = sanitizePromptText(body.bookTitle, 180) || 'Buku Teks Kejuruan Erlangga';
+    const focus = sanitizePromptText(body.focus, 500);
+    const allowCrossProviderFailover = body.allowCrossProviderFailover !== false;
+    const preferredProviderRaw = sanitizePromptText(body.preferredProvider, 20);
+    const preferredProvider =
+      preferredProviderRaw === 'gemini' ||
+      preferredProviderRaw === 'openai' ||
+      preferredProviderRaw === 'claude'
+        ? preferredProviderRaw
+        : 'auto';
+
+    if (!existingPost && (!title || title.length < 4) && rawMaterial.length < 20) {
+      res.status(400).json({
+        error: 'Isi Judul/Topik (minimal 4 karakter) atau Bahan Mentah (minimal 20 karakter), atau kirimkan bab aktif.',
+      });
+      return;
+    }
+
+    const stageLogs: Array<{
+      stage: string;
+      status: string;
+      provider: string;
+      slotId: string;
+      message: string;
+    }> = [];
+
+    try {
+      const result = await runFiveGateErlanggaPipeline({
+        id: existingPost?.id || sanitizePromptText(body.id, 120) || `pro-${Date.now()}`,
+        bookTitle,
+        nomorBab,
+        title: title || 'Modul Kejuruan Standar Erlangga',
+        focus,
+        mapel,
+        rawMaterial,
+        existingPost,
+        includeHeroSvg: true,
+        preferredProvider,
+        allowCrossProviderFailover,
+        disabledSlots,
+        svgSystemInstruction: SYSTEM_INSTRUCTION,
+        scopeSvgDefsIds,
+        onLog: (evt) => {
+          stageLogs.push({
+            stage: evt.stage,
+            status: evt.status,
+            provider: evt.provider,
+            slotId: String(evt.slotId),
+            message: evt.message,
+          });
+        },
+      });
+
+      res.json({
+        ok: true,
+        post: result.post,
+        fiveGateQc: result.fiveGateQc,
+        modelUsed: result.modelUsed,
+        primaryEngine: result.primaryEngine,
+        primarySlotId: result.primarySlotId,
+        traces: result.traces,
+        logs: stageLogs,
+        workforce: sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSlots),
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(
+        res,
+        'api/cms/five-gate-produce',
+        err,
+        'Gagal menjalankan Alur Quality Control 5 Gerbang Standar Buku Erlangga'
+      );
+    }
+  });
+
+  app.post('/api/cms/remaster-legacy', async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const disabledSlots = new Set(
+      Array.isArray(body.disabledKeySlots) ? body.disabledKeySlots.map(String) : []
+    );
+
+    if (!sharedAiKeyPool.hasAnyUsableSmartKey(disabledSlots)) {
+      res.status(503).json({
+        error: 'Belum ada API key AI yang aktif di Settings > Secrets server.',
+      });
+      return;
+    }
+
+    const rawLegacy =
+      body.legacyPost && typeof body.legacyPost === 'object'
+        ? (body.legacyPost as Record<string, unknown>)
+        : null;
+    if (!rawLegacy) {
+      res.status(400).json({ error: 'Data postingan lama Blogger tidak valid.' });
+      return;
+    }
+
+    const bloggerPostId = sanitizePromptText(rawLegacy.bloggerPostId || rawLegacy.id, 80);
+    const title = sanitizePromptText(rawLegacy.title, 220);
+    const url = sanitizePromptText(rawLegacy.url, 500);
+    const published = sanitizePromptText(rawLegacy.published, 80);
+    const updated = sanitizePromptText(rawLegacy.updated, 80);
+    const contentHtml = String(rawLegacy.contentHtml || rawLegacy.content || '').slice(0, 120000);
+    const labels = Array.isArray(rawLegacy.labels)
+      ? rawLegacy.labels.map((l) => sanitizePromptText(l, 60)).filter(Boolean).slice(0, 12)
+      : [];
+
+    if (!bloggerPostId || !title || contentHtml.length < 20) {
+      res.status(400).json({
+        error: 'ID postingan, judul, dan konten HTML lama wajib tersedia sebelum modernisasi.',
+      });
+      return;
+    }
+
+    const legacySource: FiveGateLegacySource = {
+      bloggerPostId,
+      title,
+      url,
+      published,
+      updated,
+      labels,
+      contentHtml,
+    };
+
+    const inferredMapel = inferTheoryCategory(title, labels, stripHtmlToTheoryText(contentHtml));
+    const allowCrossProviderFailover = body.allowCrossProviderFailover !== false;
+    const preferredProviderRaw = sanitizePromptText(body.preferredProvider, 20);
+    const preferredProvider =
+      preferredProviderRaw === 'gemini' ||
+      preferredProviderRaw === 'openai' ||
+      preferredProviderRaw === 'claude'
+        ? preferredProviderRaw
+        : 'auto';
+
+    const stageLogs: Array<{
+      stage: string;
+      status: string;
+      provider: string;
+      slotId: string;
+      message: string;
+    }> = [];
+
+    try {
+      const result = await runFiveGateErlanggaPipeline({
+        id: `blogger-${bloggerPostId}`,
+        bookTitle: 'Artikel Pro Simonmurd',
+        nomorBab: 'Artikel Pro',
+        title,
+        mapel: inferredMapel,
+        labels: labels.length > 0 ? labels : ['TJKT', 'Kurikulum Merdeka'],
+        legacySource,
+        includeHeroSvg: true,
+        preferredProvider,
+        allowCrossProviderFailover,
+        disabledSlots,
+        svgSystemInstruction: SYSTEM_INSTRUCTION,
+        scopeSvgDefsIds,
+        onLog: (evt) => {
+          stageLogs.push({
+            stage: evt.stage,
+            status: evt.status,
+            provider: evt.provider,
+            slotId: String(evt.slotId),
+            message: evt.message,
+          });
+        },
+      });
+
+      res.json({
+        ok: true,
+        post: result.post,
+        fiveGateQc: result.fiveGateQc,
+        legacySnapshot: result.legacySnapshot,
+        modelUsed: result.modelUsed,
+        primaryEngine: result.primaryEngine,
+        primarySlotId: result.primarySlotId,
+        traces: result.traces,
+        logs: stageLogs,
+        workforce: sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSlots),
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(
+        res,
+        'api/cms/remaster-legacy',
+        err,
+        'Gagal memodernisasi postingan lama Blogger ke Standar Buku Pro'
+      );
+    }
+  });
+
+  app.post('/api/blogger/fetch-xml-feed', async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const rawBlogUrl = sanitizePromptText(body.blogUrl, 300) || 'https://www.simonmurd.com';
+    const startIndex = Math.max(1, Math.min(500, Number(body.startIndex) || 1));
+    const maxResults = Math.max(1, Math.min(25, Number(body.maxResults) || 10));
+
+    try {
+      const validated = validateBloggerPostUrl(rawBlogUrl);
+      const records = await dns.lookup(validated.hostname, { all: true }).catch(() => []);
+      if (!records.length || records.some((r) => isPrivateOrReservedIp(r.address))) {
+        res.status(400).json({
+          error: 'Alamat domain blog tidak valid atau mengarah ke jaringan privat.',
+        });
+        return;
+      }
+
+      const feedUrl = `${validated.origin}/feeds/posts/default?alt=json&start-index=${startIndex}&max-results=${maxResults}`;
+      const upstream = await fetch(feedUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15000),
+        headers: {
+          'User-Agent': 'Simonmurd-Blogger-Studio/4.0 (+https://www.simonmurd.com)',
+          Accept: 'application/json, application/atom+xml, text/xml;q=0.9',
+        },
+      });
+
+      if (!upstream.ok) {
+        res.status(502).json({
+          error: `Gagal menarik XML/Atom feed dari ${validated.hostname} (HTTP ${upstream.status}). Pastikan feed publik Blogger diaktifkan.`,
+        });
+        return;
+      }
+
+      const data = (await upstream.json().catch(() => null)) as {
+        feed?: {
+          title?: { $t?: string };
+          openSearch$totalResults?: { $t?: string };
+          entry?: Array<{
+            id?: { $t?: string };
+            title?: { $t?: string };
+            published?: { $t?: string };
+            updated?: { $t?: string };
+            content?: { $t?: string };
+            summary?: { $t?: string };
+            category?: Array<{ term?: string }>;
+            link?: Array<{ rel?: string; href?: string }>;
+          }>;
+        };
+      } | null;
+
+      if (!data?.feed) {
+        res.status(502).json({
+          error: 'Respons feed Blogger tidak valid atau kosong.',
+        });
+        return;
+      }
+
+      const entries = Array.isArray(data.feed.entry) ? data.feed.entry : [];
+      const items = entries.map((entry, idx) => {
+        const rawIdStr = String(entry.id?.$t || '');
+        const postIdMatch = rawIdStr.match(/post-(\d+)/i);
+        const bloggerPostId = postIdMatch ? postIdMatch[1] : `xml-${startIndex + idx}`;
+        const title = String(entry.title?.$t || 'Postingan Tanpa Judul').trim();
+        const alternateLink = (entry.link || []).find((l) => l.rel === 'alternate')?.href || '';
+        const labels = Array.isArray(entry.category)
+          ? entry.category.map((c) => String(c.term || '').trim()).filter(Boolean)
+          : [];
+        const contentHtml = String(entry.content?.$t || entry.summary?.$t || '').trim();
+        const published = String(entry.published?.$t || '');
+        const updated = String(entry.updated?.$t || '');
+        const report = auditRawBloggerPostHtml({
+          id: bloggerPostId,
+          title,
+          url: alternateLink,
+          labels,
+          contentHtml,
+        });
+
+        return {
+          bloggerPostId,
+          title,
+          url: alternateLink,
+          published,
+          updated,
+          labels,
+          contentHtml,
+          sourceKind: 'xml_feed' as const,
+          report,
+          aiAudited: false,
+        };
+      });
+
+      res.json({
+        ok: true,
+        blogTitle: String(data.feed.title?.$t || validated.hostname),
+        totalResults: Number(data.feed.openSearch$totalResults?.$t || items.length),
+        startIndex,
+        items,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal menarik XML feed Blogger.';
+      res.status(502).json({ error: msg });
     }
   });
 

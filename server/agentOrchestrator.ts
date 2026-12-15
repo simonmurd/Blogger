@@ -17,6 +17,11 @@ import {
   type PoolAttemptTrace,
 } from './aiKeyPool.ts';
 import { generateCompleteFaseFChapter } from './faseFGenerator.ts';
+import {
+  runFiveGateErlanggaPipeline,
+  type FiveGateLegacySource,
+} from './fiveGatePipeline.ts';
+import type { WorkforceRosterSnapshot } from '../src/types/erlanggaCms.ts';
 import { buildProBloggerAuditReport } from '../src/utils/cmsQaAudit.ts';
 import { normalizeGeneratedBankSoal } from '../src/utils/bankSoalGenerator.ts';
 import { sanitizeTheorySvg } from '../src/utils/svgSanitizer.ts';
@@ -33,15 +38,22 @@ export type OrchestratorAction =
   | 'bank_soal'
   | 'optimize_materi_seo'
   | 'targeted_edit'
-  | 'generate_fase_f_chapter';
+  | 'generate_fase_f_chapter'
+  | 'remaster_legacy';
 
 export interface OrchestratorTask {
   chapterId: string;
   catalogId?: string;
-  agentRole: 'materi_seo' | 'visual_svg' | 'qa_bank_soal' | 'fase_f_generator';
+  agentRole:
+    | 'materi_seo'
+    | 'visual_svg'
+    | 'qa_bank_soal'
+    | 'fase_f_generator'
+    | 'legacy_remaster';
   action: OrchestratorAction;
   providerPreference: 'auto' | AiProviderId;
   instruction: string;
+  legacySource?: FiveGateLegacySource;
 }
 
 export type OrchestratorStreamEvent =
@@ -64,6 +76,10 @@ export type OrchestratorStreamEvent =
   | {
       type: 'retry_queue';
       retryQueue: OrchestratorRetryItem[];
+    }
+  | {
+      type: 'workforce';
+      workforce: WorkforceRosterSnapshot;
     }
   | {
       type: 'done';
@@ -171,7 +187,7 @@ export function buildFaseFCatalogPlan(
 ): { summary: string; tasks: OrchestratorTask[] } | null {
   const lower = command.toLowerCase();
   const mentionsFaseFScope =
-    /\b(fase\s*f|45\s*bab|semua\s*buku|kerangka\s*kurikulum|buku\s*[1-5]|generate\s+massal|susun\s+bab|buat(?:kan)?\s+(?:semua\s+)?bab|lengkapi|belum\s+dibuat|lanjutkan\s+sisa|retry\s*queue|antrean\s+ulang)\b/i.test(
+    /\b(fase\s*f|45\s*bab|semua\s*buku|kerangka\s*kurikulum|buku\s*[1-5]|generate\s+massal|susun\s+bab|buat(?:kan)?\s+(?:semua\s+)?bab|lengkapi|belum\s+dibuat|lanjutkan\s+sisa|retry\s*queue|antrean\s+ulang|auto[-\s]?pilot|pabrik\s*konten)\b/i.test(
       lower
     );
 
@@ -396,6 +412,8 @@ export async function runMultiAgentOrchestration(params: {
   command: string;
   posts: ErlanggaCmsPost[];
   activePostId?: string;
+  autoPilot?: boolean;
+  legacyPosts?: FiveGateLegacySource[];
   disabledSlots: Set<string>;
   allowCrossProviderFailover: boolean;
   svgSystemInstruction: string;
@@ -407,6 +425,8 @@ export async function runMultiAgentOrchestration(params: {
     command,
     posts,
     activePostId,
+    autoPilot = false,
+    legacyPosts = [],
     disabledSlots,
     allowCrossProviderFailover,
     svgSystemInstruction,
@@ -418,6 +438,14 @@ export async function runMultiAgentOrchestration(params: {
   const runId = `run-${Date.now()}-${createHash('sha1').update(command).digest('hex').slice(0, 6)}`;
   const mkLogId = (idx: number) => `log-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
   let logSeq = 0;
+
+  const emitWorkforceSnapshot = () => {
+    emit({
+      type: 'workforce',
+      workforce: sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSlots),
+    });
+  };
+  emitWorkforceSnapshot();
 
   const faseFSnapshot = buildFaseFCatalogSnapshot(posts);
   const catalogSummary = posts.slice(0, 45).map((p) => {
@@ -441,6 +469,7 @@ export async function runMultiAgentOrchestration(params: {
     .filter((c) => c.status === 'belum_dibuat')
     .map((c) => `${c.catalogId} [Buku ${c.bookNumber} ${c.nomorBab}: ${c.title}]`);
 
+  const initialRoster = sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSlots);
   emit({
     type: 'log',
     log: {
@@ -449,9 +478,9 @@ export async function runMultiAgentOrchestration(params: {
       command,
       agentRole: 'orchestrator',
       provider: 'gemini',
-      keySlotId: 'SMART_POOL',
+      keySlotId: 'WORKFORCE_POOL',
       status: 'running',
-      detail: `Kepala Agen sedang menganalisis instruksi dan status 45 bab Fase F (${45 - missingFaseFSummary.length}/45 siap, ${missingFaseFSummary.length} belum dibuat)...`,
+      detail: `Kepala Agen memantau ${initialRoster.hadirCount} kunci Hadir, ${initialRoster.cooldownCount} Cooldown, ${initialRoster.offlineCount} Offline (${45 - missingFaseFSummary.length}/45 bab Fase F siap${legacyPosts.length > 0 ? `, ${legacyPosts.length} postingan lama Blogger dimuat` : ''})...`,
       timestampIso: new Date().toISOString(),
     },
   });
@@ -460,12 +489,38 @@ export async function runMultiAgentOrchestration(params: {
   let tasks: OrchestratorTask[] = [];
   let plannerSlot = 'SMART_PLANNER';
 
+  const wantsLegacyRemaster =
+    legacyPosts.length > 0 &&
+    /\b(modernisasi|remaster|postingan\s+lama|blogger\s+lama|standar\s+buku\s+pro|legacy|update\s+blogger)\b/i.test(
+      command
+    );
+
   // Deterministic Fase F batch route handles bulk 45-chapter & specific Book X / Bab Y commands cleanly without token cap
-  const directFaseFPlan = buildFaseFCatalogPlan(command, posts);
-  if (directFaseFPlan) {
+  const directFaseFPlan = wantsLegacyRemaster
+    ? null
+    : buildFaseFCatalogPlan(
+        autoPilot && !/\b(buku|bab|fase\s*f|kelas\s*x|audit|svg|soal)\b/i.test(command)
+          ? `Mode Pabrik Konten Auto-Pilot: lengkapi semua bab Fase F yang belum dibuat. ${command}`
+          : command,
+        posts
+      );
+
+  if (wantsLegacyRemaster) {
+    const selectedLegacy = legacyPosts.slice(0, 12);
+    tasks = selectedLegacy.map((src) => ({
+      chapterId: `blogger-${src.bloggerPostId}`,
+      agentRole: 'legacy_remaster',
+      action: 'remaster_legacy',
+      providerPreference: 'auto',
+      instruction: command,
+      legacySource: src,
+    }));
+    planSummary = `Rencana Modernisasi Standar Buku Pro untuk ${tasks.length} postingan lama Blogger (mempertahankan URL, label & tanggal asli).`;
+    plannerSlot = 'LEGACY_REMASTER_ENGINE';
+  } else if (directFaseFPlan) {
     tasks = directFaseFPlan.tasks;
     planSummary = directFaseFPlan.summary;
-    plannerSlot = 'FASE_F_CATALOG_ENGINE';
+    plannerSlot = autoPilot ? 'FASE_F_AUTOPILOT_ENGINE' : 'FASE_F_CATALOG_ENGINE';
   } else {
     try {
       const planRes = await invokeProviderPrompt({
@@ -607,6 +662,9 @@ export async function runMultiAgentOrchestration(params: {
   const catalogById = new Map<string, FaseFCatalogChapter>(
     TJKT_FASE_F_CATALOG.map((item) => [item.id, item])
   );
+  const legacyById = new Map<string, FiveGateLegacySource>(
+    legacyPosts.map((src) => [`blogger-${src.bloggerPostId}`, src])
+  );
   const updatedIds = new Set<string>();
   const retryQueue: OrchestratorRetryItem[] = [];
 
@@ -617,6 +675,128 @@ export async function runMultiAgentOrchestration(params: {
     isRecoveryPass = false
   ): Promise<boolean> => {
     if (signal?.aborted) return false;
+
+    if (task.action === 'remaster_legacy' && task.legacySource) {
+      const src = task.legacySource;
+      const postId = `blogger-${src.bloggerPostId}`;
+      const labelTitle = `[Legacy Blogger] ${src.title}`;
+
+      emit({
+        type: 'log',
+        log: {
+          id: mkLogId(++logSeq),
+          runId,
+          command,
+          agentRole: 'legacy_remaster',
+          provider: 'gemini',
+          keySlotId: 'FIVE_GATE_PIPELINE',
+          chapterId: postId,
+          chapterTitle: labelTitle,
+          status: 'running',
+          detail: `${labelTitle} ${isRecoveryPass ? '[Putaran Pemulihan] ' : ''}Memulai modernisasi 5 Gerbang Standar Buku Pro (${index + 1}/${totalCount}) tanpa mengubah URL & label asli...`,
+          timestampIso: new Date().toISOString(),
+        },
+      });
+
+      try {
+        const remasterRes = await runFiveGateErlanggaPipeline({
+          id: postId,
+          bookTitle: 'Artikel Pro Simonmurd',
+          nomorBab: 'Artikel Pro',
+          title: src.title,
+          mapel: src.labels[0] || 'TJKT / Kurikulum Merdeka',
+          labels: src.labels,
+          legacySource: src,
+          includeHeroSvg: true,
+          preferredProvider: task.providerPreference,
+          allowCrossProviderFailover,
+          disabledSlots,
+          svgSystemInstruction,
+          scopeSvgDefsIds,
+          onLog: (evt) => {
+            if (evt.status === 'failover' || evt.status === 'success' || evt.stage === 'qa_auditor') {
+              emit({
+                type: 'log',
+                log: {
+                  id: mkLogId(++logSeq),
+                  runId,
+                  command,
+                  agentRole: evt.stage,
+                  provider: evt.provider,
+                  keySlotId: evt.slotId,
+                  chapterId: postId,
+                  chapterTitle: labelTitle,
+                  status: evt.status,
+                  detail: evt.message,
+                  timestampIso: new Date().toISOString(),
+                },
+              });
+            }
+          },
+        });
+
+        workingMap.set(remasterRes.post.id, remasterRes.post);
+        updatedIds.add(remasterRes.post.id);
+        emitWorkforceSnapshot();
+
+        emit({
+          type: 'post_updated',
+          post: remasterRes.post,
+          sourceModel: `${remasterRes.primaryEngine}:${remasterRes.primarySlotId}`,
+        });
+
+        const oldScore = remasterRes.legacySnapshot?.originalScore ?? '-';
+        emit({
+          type: 'log',
+          log: {
+            id: mkLogId(++logSeq),
+            runId,
+            command,
+            agentRole: 'legacy_remaster',
+            provider: mapEngineBadgeToProvider(remasterRes.primaryEngine),
+            keySlotId: `${remasterRes.primaryEngine.toUpperCase()} (${remasterRes.primarySlotId})`,
+            chapterId: remasterRes.post.id,
+            chapterTitle: labelTitle,
+            status: 'success',
+            detail: `${labelTitle} Selesai dimodernisasi (Skor ${oldScore} → ${remasterRes.fiveGateQc.totalScore}/100 · ${remasterRes.fiveGateQc.editorialStatus === 'LOLOS_TERBIT' ? 'Lolos Terbit' : 'Revisi Redaksi'}). Siap di-Update ke Blogger.`,
+            timestampIso: new Date().toISOString(),
+          },
+        });
+        return true;
+      } catch (err: unknown) {
+        const errMsg = err instanceof Error ? err.message : 'Gagal memodernisasi postingan lama.';
+        emitWorkforceSnapshot();
+        if (!isRecoveryPass) {
+          retryQueue.push({
+            chapterId: postId,
+            nomorBab: 'Artikel Pro',
+            title: src.title,
+            action: 'remaster_legacy',
+            attempts: 4,
+            lastError: errMsg.slice(0, 220),
+            queuedAtIso: new Date().toISOString(),
+          });
+          emit({ type: 'retry_queue', retryQueue: [...retryQueue] });
+        }
+        emit({
+          type: 'log',
+          log: {
+            id: mkLogId(++logSeq),
+            runId,
+            command,
+            agentRole: 'legacy_remaster',
+            provider: 'gemini',
+            keySlotId: 'RETRY_QUEUE',
+            chapterId: postId,
+            chapterTitle: labelTitle,
+            status: isRecoveryPass ? 'error' : 'failover',
+            detail: `${labelTitle} gagal (${errMsg.slice(0, 140)}).`,
+            timestampIso: new Date().toISOString(),
+          },
+        });
+        return false;
+      }
+    }
 
     if (task.action === 'generate_fase_f_chapter') {
       const catItem = catalogById.get(task.catalogId || task.chapterId);
@@ -631,11 +811,11 @@ export async function runMultiAgentOrchestration(params: {
           command,
           agentRole: 'fase_f_generator',
           provider: task.providerPreference === 'auto' ? 'gemini' : task.providerPreference,
-          keySlotId: 'AUTO_ROTATE',
+          keySlotId: 'FIVE_GATE_PIPELINE',
           chapterId: catItem.id,
           chapterTitle: `${chapterLabel} ${catItem.title}`,
           status: 'running',
-          detail: `${chapterLabel} ${isRecoveryPass ? '[Putaran Pemulihan] ' : ''}Memulai penyusunan (${index + 1}/${totalCount}): Materi + Diagram <svg> + 15 Soal QA...`,
+          detail: `${chapterLabel} ${isRecoveryPass ? '[Putaran Pemulihan] ' : ''}Memulai Alur 5 Gerbang Erlangga (${index + 1}/${totalCount}): Materi 1.500–2.200 kata + Diagram <svg> + 15 Soal HOTS + Sidang Redaksi...`,
           timestampIso: new Date().toISOString(),
         },
       });
@@ -660,7 +840,7 @@ export async function runMultiAgentOrchestration(params: {
           scopeSvgDefsIds,
           catalogItem: catItem,
           onLog: (evt) => {
-            if (evt.status === 'failover' || evt.status === 'success') {
+            if (evt.status === 'failover' || evt.status === 'success' || evt.stage === 'qa_auditor') {
               emit({
                 type: 'log',
                 log: {
@@ -683,6 +863,7 @@ export async function runMultiAgentOrchestration(params: {
 
         workingMap.set(genRes.post.id, genRes.post);
         updatedIds.add(genRes.post.id);
+        emitWorkforceSnapshot();
 
         emit({
           type: 'post_updated',
@@ -690,6 +871,8 @@ export async function runMultiAgentOrchestration(params: {
           sourceModel: `${genRes.primaryEngine}:${genRes.primarySlotId}`,
         });
 
+        const qcStatus =
+          genRes.fiveGateQc.editorialStatus === 'LOLOS_TERBIT' ? 'Lolos Terbit' : 'Revisi Redaksi';
         emit({
           type: 'log',
           log: {
@@ -702,13 +885,14 @@ export async function runMultiAgentOrchestration(params: {
             chapterId: genRes.post.id,
             chapterTitle: `${chapterLabel} ${genRes.post.meta.judul_bab}`,
             status: 'success',
-            detail: `${chapterLabel} Berhasil & Tersimpan ke Firestore (Skor ${genRes.post.last_audit_score ?? '-'}/100 · ${genRes.post.ulangan_akhir.pilihan_ganda.length} PG + ${genRes.post.ulangan_akhir.esai.length} Esai + SVG Hero).`,
+            detail: `${chapterLabel} Selesai (${qcStatus} · Skor QC ${genRes.fiveGateQc.totalScore}/100 · ${genRes.fiveGateQc.wordCount} kata · ${genRes.post.ulangan_akhir.pilihan_ganda.length} PG + ${genRes.post.ulangan_akhir.esai.length} Esai) & tersimpan ke Firestore.`,
             timestampIso: new Date().toISOString(),
           },
         });
         return true;
       } catch (err: unknown) {
         const errMsg = err instanceof Error ? err.message : 'Gagal menyusun bab Fase F.';
+        emitWorkforceSnapshot();
         if (!isRecoveryPass) {
           retryQueue.push({
             chapterId: catItem.id,
@@ -1054,11 +1238,33 @@ export async function runMultiAgentOrchestration(params: {
     }
   };
 
-  for (let idx = 0; idx < tasks.length; idx++) {
-    if (signal?.aborted) break;
-    await executeSingleTask(tasks[idx], idx, tasks.length, false);
-    if (idx < tasks.length - 1 && !signal?.aborted) {
-      await sleepWithAbort(INTER_CHAPTER_COOLDOWN_MS, signal);
+  const canRunConcurrent =
+    autoPilot &&
+    tasks.length > 1 &&
+    sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSlots).hadirCount >= 4 &&
+    tasks.every(
+      (t) => t.action === 'generate_fase_f_chapter' || t.action === 'remaster_legacy'
+    );
+
+  if (canRunConcurrent) {
+    const batchSize = 2;
+    for (let idx = 0; idx < tasks.length; idx += batchSize) {
+      if (signal?.aborted) break;
+      const chunk = tasks.slice(idx, idx + batchSize);
+      await Promise.all(
+        chunk.map((task, offset) => executeSingleTask(task, idx + offset, tasks.length, false))
+      );
+      if (idx + batchSize < tasks.length && !signal?.aborted) {
+        await sleepWithAbort(INTER_CHAPTER_COOLDOWN_MS, signal);
+      }
+    }
+  } else {
+    for (let idx = 0; idx < tasks.length; idx++) {
+      if (signal?.aborted) break;
+      await executeSingleTask(tasks[idx], idx, tasks.length, false);
+      if (idx < tasks.length - 1 && !signal?.aborted) {
+        await sleepWithAbort(INTER_CHAPTER_COOLDOWN_MS, signal);
+      }
     }
   }
 
@@ -1078,7 +1284,7 @@ export async function runMultiAgentOrchestration(params: {
         provider: 'system',
         keySlotId: 'AUTO_RECOVERY',
         status: 'failover',
-        detail: `Menjalankan putaran pemulihan otomatis untuk ${queuedSnapshot.length} bab di Antrean Ulang setelah jeda aman 3,5 detik...`,
+        detail: `Menjalankan putaran pemulihan otomatis untuk ${queuedSnapshot.length} item di Antrean Ulang setelah jeda aman 3,5 detik...`,
         timestampIso: new Date().toISOString(),
       },
     });
@@ -1091,14 +1297,17 @@ export async function runMultiAgentOrchestration(params: {
         continue;
       }
       const q = queuedSnapshot[rIdx];
+      const isLegacyRetry = q.action === 'remaster_legacy';
+      const legacySrc = isLegacyRetry ? legacyById.get(q.chapterId) : undefined;
       const recovered = await executeSingleTask(
         {
           chapterId: q.chapterId,
-          catalogId: q.chapterId,
-          agentRole: 'fase_f_generator',
-          action: 'generate_fase_f_chapter',
+          ...(isLegacyRetry ? {} : { catalogId: q.chapterId }),
+          agentRole: isLegacyRetry ? 'legacy_remaster' : 'fase_f_generator',
+          action: isLegacyRetry ? 'remaster_legacy' : 'generate_fase_f_chapter',
           providerPreference: 'auto',
           instruction: command,
+          ...(legacySrc ? { legacySource: legacySrc } : {}),
         },
         rIdx,
         queuedSnapshot.length,
@@ -1118,10 +1327,11 @@ export async function runMultiAgentOrchestration(params: {
     emit({ type: 'retry_queue', retryQueue: [...retryQueue] });
   }
 
+  emitWorkforceSnapshot();
   const abortedNote = signal?.aborted ? ' (dihentikan pengguna, progres bab selesai sudah tersimpan)' : '';
   const queueNote =
     retryQueue.length > 0
-      ? ` ${retryQueue.length} bab masuk Antrean Ulang untuk dicoba kembali.`
+      ? ` ${retryQueue.length} item masuk Antrean Ulang untuk dicoba kembali.`
       : '';
 
   emit({
@@ -1130,7 +1340,7 @@ export async function runMultiAgentOrchestration(params: {
     updatedCount: updatedIds.size,
     failedCount: retryQueue.length,
     retryQueue: [...retryQueue],
-    summary: `Selesai mengeksekusi ${tasks.length} sub-tugas delegasi (${updatedIds.size} bab berhasil disimpan ke studio & Firestore).${queueNote}${abortedNote}`,
+    summary: `Selesai mengeksekusi ${tasks.length} sub-tugas delegasi (${updatedIds.size} item berhasil disimpan ke studio & Firestore).${queueNote}${abortedNote}`,
   });
 }
 

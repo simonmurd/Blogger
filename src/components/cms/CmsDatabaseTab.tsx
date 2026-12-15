@@ -22,6 +22,10 @@ import {
   Globe,
   Image as ImageIcon,
   BookOpen,
+  GitCompare,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { FaseFCatalogPanel } from './FaseFCatalogPanel';
 import { TJKT_FASE_F_CATALOG, type FaseFCatalogChapter } from '../../data/tjktFaseFCatalog';
@@ -58,6 +62,17 @@ interface CmsDatabaseTabProps {
   firebaseStatus: FirebaseSyncStatus;
   questionBankCount: number;
   onFirebaseSignIn: () => Promise<void>;
+  isFetchingXmlFeed?: boolean;
+  onFetchBloggerXmlFeed?: (blogUrl?: string, loadNextPage?: boolean) => Promise<void>;
+  remasteringPostId?: string | null;
+  onRemasterLegacyPost?: (item: ScannedBloggerPostItem) => Promise<void>;
+  onOpenLegacyDiff?: (post: ErlanggaCmsPost) => void;
+  isProducingFiveGate?: boolean;
+  onProduceFiveGateFromRaw?: (params: {
+    title: string;
+    mapel: string;
+    rawMaterial: string;
+  }) => Promise<void>;
 }
 
 export const CmsDatabaseTab: React.FC<CmsDatabaseTabProps> = ({
@@ -89,6 +104,13 @@ export const CmsDatabaseTab: React.FC<CmsDatabaseTabProps> = ({
   firebaseStatus,
   questionBankCount,
   onFirebaseSignIn,
+  isFetchingXmlFeed = false,
+  onFetchBloggerXmlFeed,
+  remasteringPostId = null,
+  onRemasterLegacyPost,
+  onOpenLegacyDiff,
+  isProducingFiveGate = false,
+  onProduceFiveGateFromRaw,
 }) => {
   const [dbSection, setDbSection] = useState<'studio' | 'fase_f_catalog'>('studio');
   const [searchQuery, setSearchQuery] = useState('');
@@ -100,6 +122,12 @@ export const CmsDatabaseTab: React.FC<CmsDatabaseTabProps> = ({
   const [confirmPublishPost, setConfirmPublishPost] = useState<ErlanggaCmsPost | null>(null);
   const [busyPostId, setBusyPostId] = useState<string | null>(null);
   const [importingRemoteId, setImportingRemoteId] = useState<string | null>(null);
+  const [xmlBlogUrl, setXmlBlogUrl] = useState('https://www.simonmurd.com');
+  const [showRawFactory, setShowRawFactory] = useState(false);
+  const [rawTitle, setRawTitle] = useState('');
+  const [rawMapel, setRawMapel] = useState('Teknik Jaringan Komputer dan Telekomunikasi');
+  const [rawMaterial, setRawMaterial] = useState('');
+  const [rawError, setRawError] = useState<string | null>(null);
 
   const filteredPosts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -236,6 +264,22 @@ export const CmsDatabaseTab: React.FC<CmsDatabaseTabProps> = ({
             {hasAppsScript ? 'Muat Ulang dari Sheets' : 'Atur Apps Script'}
           </button>
 
+          {onProduceFiveGateFromRaw && (
+            <button
+              type="button"
+              onClick={() => setShowRawFactory((v) => !v)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-cyan-700/70 bg-cyan-950/50 hover:bg-cyan-900/50 text-xs font-semibold text-cyan-200 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
+              Produksi 5 Gerbang (Bahan Mentah)
+              {showRawFactory ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onCreateBlankPost}
@@ -263,6 +307,105 @@ export const CmsDatabaseTab: React.FC<CmsDatabaseTabProps> = ({
             </button>
           )}
         </div>
+      )}
+
+      {showRawFactory && onProduceFiveGateFromRaw && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!rawTitle.trim()) {
+              setRawError('Judul materi/topik wajib diisi.');
+              return;
+            }
+            setRawError(null);
+            try {
+              await onProduceFiveGateFromRaw({
+                title: rawTitle.trim(),
+                mapel: rawMapel.trim() || 'Teknik Jaringan Komputer dan Telekomunikasi',
+                rawMaterial: rawMaterial.trim(),
+              });
+              setRawTitle('');
+              setRawMaterial('');
+              setShowRawFactory(false);
+            } catch (err: unknown) {
+              setRawError(
+                err instanceof Error ? err.message : 'Gagal memproduksi artikel 5 Gerbang.'
+              );
+            }
+          }}
+          className="rounded-xl border border-cyan-800/60 bg-slate-900/90 p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-cyan-400" />
+                Pabrik Artikel Baru — Alur QC 5 Gerbang Standar Buku Erlangga (Wajib ≥ 95/100)
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Masukkan topik atau catatan singkat. Sistem menyusun 3 sub-bab (1.500–2.200 kata), diagram SVG, 15 soal HOTS, dan sidang redaksi cross-model otomatis.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <input
+              type="text"
+              value={rawTitle}
+              onChange={(e) => setRawTitle(e.target.value)}
+              placeholder="Judul bab/materi (misal: Konfigurasi OSPF Multi-Area & Redundansi MikroTik)"
+              className="rounded-lg bg-slate-950 border border-slate-800 focus:border-blue-500 focus:outline-none px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500"
+            />
+            <input
+              type="text"
+              value={rawMapel}
+              onChange={(e) => setRawMapel(e.target.value)}
+              placeholder="Mata Pelajaran (misal: Teknik Jaringan Komputer dan Telekomunikasi)"
+              className="rounded-lg bg-slate-950 border border-slate-800 focus:border-blue-500 focus:outline-none px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500"
+            />
+          </div>
+
+          <textarea
+            rows={3}
+            value={rawMaterial}
+            onChange={(e) => setRawMaterial(e.target.value)}
+            placeholder="Tempel catatan mentah, silabus CP/TP, atau poin CLI (opsional — jika singkat akan otomatis dikembangkan menjadi 3 sub-bab terstruktur)..."
+            className="w-full rounded-lg bg-slate-950 border border-slate-800 focus:border-blue-500 focus:outline-none px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500"
+          />
+
+          {rawError && (
+            <div className="text-xs text-rose-300 flex items-center gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <span>{rawError}</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowRawFactory(false)}
+              className="px-3 py-2 rounded-lg border border-slate-700 bg-slate-800 text-xs font-semibold text-slate-300"
+            >
+              Tutup
+            </button>
+            <button
+              type="submit"
+              disabled={isProducingFiveGate}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white"
+            >
+              {isProducingFiveGate ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  Menjalankan 5 Gerbang...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Produksi &amp; Audit 5 Gerbang
+                </>
+              )}
+            </button>
+          </div>
+        </form>
       )}
 
       {/* Database View Switcher: Saved Posts vs 5-Book 45-Chapter Fase F Catalog */}
@@ -314,32 +457,65 @@ export const CmsDatabaseTab: React.FC<CmsDatabaseTabProps> = ({
           <div className="space-y-1">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <Globe className="w-4 h-4 text-cyan-400" />
-              Pemindai Audit Bertahap Blogger (5 Artikel/Batch · Mode Aman Baca-Saja)
+              Audit &amp; Modernisasi Postingan Lama Blogger (Mode Baca-Saja &amp; XML Feed)
             </h3>
             <p className="text-xs text-slate-400">
-              Pindai postingan lama langsung dari Blogger ID <code className="text-cyan-300">{settings.bloggerBlogId || '-'}</code> untuk menilai skor kelayakan (0–100) serta kualitas gambar/SVG tanpa mengubah artikel asli.
+              Tarik artikel lama dari feed XML <code className="text-cyan-300">{xmlBlogUrl}</code> atau Blogger API v3 ID{' '}
+              <code className="text-cyan-300">{settings.bloggerBlogId || '-'}</code>, audit skor awal, lalu modernisasi ke standar Buku Pro tanpa mengubah permalink URL.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onFetchBloggerXmlFeed && (
+              <>
+                <input
+                  type="url"
+                  value={xmlBlogUrl}
+                  onChange={(e) => setXmlBlogUrl(e.target.value)}
+                  placeholder="https://www.simonmurd.com"
+                  aria-label="Alamat blog Blogger untuk scan XML"
+                  className="w-52 rounded-lg bg-slate-950 border border-slate-800 focus:border-blue-500 focus:outline-none px-3 py-2 text-xs font-mono text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={isFetchingXmlFeed || isScanningBloggerBatch}
+                  onClick={() => void onFetchBloggerXmlFeed(xmlBlogUrl, false)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isFetchingXmlFeed ? 'animate-spin' : ''}`} />
+                  Tarik &amp; Audit XML
+                </button>
+                {scannedBloggerPosts.some((p) => p.sourceKind === 'xml_feed') && (
+                  <button
+                    type="button"
+                    disabled={isFetchingXmlFeed || isScanningBloggerBatch}
+                    onClick={() => void onFetchBloggerXmlFeed(xmlBlogUrl, true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-800/70 bg-emerald-950/40 hover:bg-emerald-900/50 disabled:opacity-50 text-xs font-semibold text-emerald-200 whitespace-nowrap shrink-0"
+                  >
+                    +10 XML Berikutnya
+                  </button>
+                )}
+              </>
+            )}
+
             {!bloggerConnected ? (
               <button
                 type="button"
                 onClick={onOpenSettings}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white whitespace-nowrap shrink-0"
               >
-                Masuk Google Blogger untuk Pindai
+                Masuk OAuth Blogger
               </button>
             ) : (
               <>
                 <button
                   type="button"
-                  disabled={isScanningBloggerBatch}
+                  disabled={isScanningBloggerBatch || isFetchingXmlFeed}
                   onClick={() => void onScanBloggerBatch(false)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isScanningBloggerBatch ? 'animate-spin' : ''}`} />
-                  {scannedBloggerPosts.length > 0 ? 'Muat Ulang Batch 1' : 'Pindai Batch Pertama (5 Post)'}
+                  {scannedBloggerPosts.length > 0 ? 'Muat Ulang API (5 Post)' : 'Pindai API v3 (5 Post)'}
                 </button>
                 {bloggerBatchNextToken && (
                   <button
@@ -348,7 +524,7 @@ export const CmsDatabaseTab: React.FC<CmsDatabaseTabProps> = ({
                     onClick={() => void onScanBloggerBatch(true)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-cyan-700/70 bg-cyan-950/50 hover:bg-cyan-900/50 disabled:opacity-50 text-xs font-semibold text-cyan-200 whitespace-nowrap shrink-0"
                   >
-                    Muat Batch Berikutnya (+5)
+                    Batch API (+5)
                   </button>
                 )}
               </>
@@ -442,6 +618,48 @@ export const CmsDatabaseTab: React.FC<CmsDatabaseTabProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {(() => {
+                      const matchedRemaster = item.remasteredPostId
+                        ? posts.find((p) => p.id === item.remasteredPostId)
+                        : undefined;
+                      const isRemastering = remasteringPostId === item.bloggerPostId;
+                      return (
+                        <>
+                          {onRemasterLegacyPost && (
+                            <button
+                              type="button"
+                              disabled={isRemastering || isBusyRemote}
+                              onClick={() => void onRemasterLegacyPost(item)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                            >
+                              {isRemastering ? (
+                                <>
+                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  Modernisasi...
+                                </>
+                              ) : (
+                                <>
+                                  <Sparkles className="w-3.5 h-3.5" />
+                                  {matchedRemaster ? 'Remaster Ulang' : 'Modernisasi Pro'}
+                                </>
+                              )}
+                            </button>
+                          )}
+
+                          {matchedRemaster && onOpenLegacyDiff && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenLegacyDiff(matchedRemaster)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-700/70 bg-emerald-950/40 hover:bg-emerald-900/50 text-xs font-semibold text-emerald-200 whitespace-nowrap shrink-0"
+                            >
+                              <GitCompare className="w-3.5 h-3.5" />
+                              Split Diff
+                            </button>
+                          )}
+                        </>
+                      );
+                    })()}
+
                     <button
                       type="button"
                       onClick={() => onInspectScannedBloggerPost(item)}
@@ -652,6 +870,17 @@ export const CmsDatabaseTab: React.FC<CmsDatabaseTabProps> = ({
                   className="flex flex-wrap items-center gap-2 shrink-0"
                   onClick={(e) => e.stopPropagation()}
                 >
+                  {post.last_audit_report?.legacySnapshot && onOpenLegacyDiff && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenLegacyDiff(post)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-700/70 bg-emerald-950/40 hover:bg-emerald-900/50 text-xs font-semibold text-emerald-200 whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      <GitCompare className="w-3.5 h-3.5" />
+                      Split Diff
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => onOpenQaAuditor(post.id)}
