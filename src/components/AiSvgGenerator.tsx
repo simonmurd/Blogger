@@ -37,6 +37,7 @@ import {
 } from '../utils/articleDiagramAssembler';
 import {
   auditStudentArticleIssues,
+  generateBloggerSeoSuggestion,
   normalizeBloggerHtmlToPro,
   normalizePublicAutoSvgApiUrl,
   type BloggerHtmlCleanStats,
@@ -207,6 +208,8 @@ export function AiSvgGenerator() {
   const [fetchUrlError, setFetchUrlError] = useState<string | null>(null);
   const [fetchedMeta, setFetchedMeta] = useState<{
     url: string;
+    metaDescription?: string;
+    hasCustomSearchDescription?: boolean;
     labels: string[];
     hasGoogleSheet: boolean;
     hasExistingAiDiagram: boolean;
@@ -258,6 +261,8 @@ export function AiSvgGenerator() {
   } | null>(null);
   const [instantRepairMessage, setInstantRepairMessage] = useState<string | null>(null);
   const [loadedPresetSummary, setLoadedPresetSummary] = useState<string[] | null>(null);
+  const [seoDraft, setSeoDraft] = useState('');
+  const [copiedSeoDesc, setCopiedSeoDesc] = useState(false);
 
   const detectedImages = useMemo(
     () => extractImageBlocksFromHtml(fullArticleText),
@@ -270,8 +275,11 @@ export function AiSvgGenerator() {
   );
 
   const studentAuditIssues = useMemo(
-    () => auditStudentArticleIssues(fullArticleText, articleTitle),
-    [fullArticleText, articleTitle]
+    () =>
+      auditStudentArticleIssues(fullArticleText, articleTitle, {
+        hasCustomSearchDescription: fetchedMeta?.hasCustomSearchDescription,
+      }),
+    [fullArticleText, articleTitle, fetchedMeta]
   );
 
   const hasMangledSvgIssues =
@@ -375,6 +383,23 @@ export function AiSvgGenerator() {
     setPolishedResult(null);
     setPolishError(null);
   }, [baseAssembledHtml]);
+
+  useEffect(() => {
+    if (loadedPresetSummary) {
+      setSeoDraft(K3LH_BAB1_PRO_META.seoDescription);
+      return;
+    }
+    if (!finalArticleHtml.trim() && !articleTitle.trim()) {
+      setSeoDraft('');
+      return;
+    }
+    const suggestion = generateBloggerSeoSuggestion({
+      html: finalArticleHtml || fullArticleText,
+      title: articleTitle,
+      category: articleCategory,
+    });
+    setSeoDraft(suggestion.description);
+  }, [loadedPresetSummary, finalArticleHtml, fullArticleText, articleTitle, articleCategory]);
 
   const handleInstantRepairHtml = () => {
     if (!fullArticleText.trim()) return;
@@ -574,6 +599,8 @@ export function AiSvgGenerator() {
       const payload = (await response.json().catch(() => ({}))) as {
         url?: string;
         title?: string;
+        metaDescription?: string;
+        hasCustomSearchDescription?: boolean;
         labels?: string[];
         suggestedCategory?: string;
         postBodyHtml?: string;
@@ -605,6 +632,11 @@ export function AiSvgGenerator() {
       setArticleSummary('');
       setFetchedMeta({
         url: payload.url || articleUrl.trim(),
+        metaDescription: payload.metaDescription || '',
+        hasCustomSearchDescription:
+          typeof payload.hasCustomSearchDescription === 'boolean'
+            ? payload.hasCustomSearchDescription
+            : undefined,
         labels: Array.isArray(payload.labels) ? payload.labels : [],
         hasGoogleSheet: Boolean(payload.hasGoogleSheet),
         hasExistingAiDiagram: Boolean(payload.hasExistingAiDiagram),
@@ -719,6 +751,13 @@ export function AiSvgGenerator() {
     await navigator.clipboard.writeText(finalArticleHtml);
     setCopiedFullArticle(true);
     setTimeout(() => setCopiedFullArticle(false), 2200);
+  };
+
+  const handleCopySeoDesc = async () => {
+    if (!seoDraft.trim()) return;
+    await navigator.clipboard.writeText(seoDraft.trim());
+    setCopiedSeoDesc(true);
+    setTimeout(() => setCopiedSeoDesc(false), 2200);
   };
 
   const handleDownloadFullArticleHtml = () => {
@@ -1966,6 +2005,57 @@ export function AiSvgGenerator() {
                         <li key={idx}>{fix}</li>
                       ))}
                     </ul>
+                  </div>
+                )}
+
+                {/* Blogger SEO Search Description Helper */}
+                {seoDraft && (
+                  <div className="rounded-xl bg-slate-950/90 border border-slate-800 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-cyan-300">
+                          Deskripsi Penelusuran SEO Blogger (Siap Tempel)
+                        </span>
+                        {fetchedMeta?.hasCustomSearchDescription === false && (
+                          <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                            Blog Live Masih Pakai Fallback Umum
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`text-[11px] font-mono ${
+                          seoDraft.trim().length <= 155 ? 'text-emerald-300' : 'text-amber-300'
+                        }`}
+                      >
+                        {seoDraft.trim().length} / 155 karakter
+                      </span>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={seoDraft}
+                        onChange={(e) => setSeoDraft(e.target.value)}
+                        maxLength={200}
+                        className="flex-1 rounded-lg bg-slate-900 border border-slate-700 focus:border-cyan-500 focus:outline-none px-3 py-2 text-xs text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleCopySeoDesc()}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-slate-700 text-xs font-bold shrink-0 transition-colors"
+                      >
+                        {copiedSeoDesc ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copiedSeoDesc ? 'Deskripsi Disalin' : 'Salin Deskripsi SEO'}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Tempel di sidebar kanan Editor Postingan Blogger → bagian{' '}
+                      <strong className="text-slate-200">Deskripsi Penelusuran</strong> agar cuplikan Google menampilkan ringkasan materi ini.
+                    </p>
                   </div>
                 )}
 

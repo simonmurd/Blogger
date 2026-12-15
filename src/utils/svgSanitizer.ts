@@ -223,6 +223,17 @@ export function detectMangledSvgIssues(html: string): {
   };
 }
 
+export function normalizeSvgScientificUnits(svgMarkup: string): string {
+  // Format metric square/cubic units and CO2 only inside text runs (outside XML/SVG tags & attributes)
+  return String(svgMarkup || '').replace(/>([^<]+)</g, (_m, textChunk: string) => {
+    const fixed = textChunk
+      .replace(/(\d+(?:[.,]\d+)?)\s*(km|hm|dam|dm|cm|mm|m)2\b/g, '$1 $2&#178;')
+      .replace(/(\d+(?:[.,]\d+)?)\s*(km|hm|dam|dm|cm|mm|m)3\b/g, '$1 $2&#179;')
+      .replace(/\bCO2\b/g, 'CO&#8322;');
+    return `>${fixed}<`;
+  });
+}
+
 export function sanitizeTheorySvg(rawInput: string): SanitizedSvgResult {
   if (!rawInput || typeof rawInput !== 'string') {
     throw new Error('Konten SVG kosong.');
@@ -298,7 +309,7 @@ export function sanitizeTheorySvg(rawInput: string): SanitizedSvgResult {
     .slice(openTagMatch[0].length)
     .replace(/<\/svg>\s*$/i, '');
 
-  const repairedInner = repairBloggerMangledSvgMarkup(innerSvg);
+  const repairedInner = normalizeSvgScientificUnits(repairBloggerMangledSvgMarkup(innerSvg));
   const hasVisibleGeometry = /<(?:rect|circle|ellipse|line|path|polygon|polyline|text)\b/i.test(
     repairedInner
   );
@@ -320,7 +331,7 @@ export function sanitizeTheorySvg(rawInput: string): SanitizedSvgResult {
 }
 
 export interface SvgQualityIssue {
-  code: 'line-over-text' | 'box-overflow' | 'outside-viewbox';
+  code: 'line-over-text' | 'box-overflow' | 'outside-viewbox' | 'unformatted-unit';
   message: string;
 }
 
@@ -442,6 +453,13 @@ export function auditTheorySvgQuality(svgMarkup: string): SvgQualityAuditResult 
     const tx = parseNumAttr(attrs, 'x');
     const ty = parseNumAttr(attrs, 'y');
     if (tx === null || ty === null) continue;
+
+    if (/\d+(?:[.,]\d+)?\s*(?:km|hm|dam|dm|cm|mm|m)[23]\b/.test(rawInner)) {
+      issues.push({
+        code: 'unformatted-unit',
+        message: `Teks "${rawInner.slice(0, 32)}" masih memakai notasi satuan datar (mis. m2/m3), sebaiknya m²/m³.`,
+      });
+    }
 
     const fontSize = parseNumAttr(attrs, 'font-size') ?? 13;
     const anchor = (parseStrAttr(attrs, 'text-anchor') || 'start').toLowerCase();

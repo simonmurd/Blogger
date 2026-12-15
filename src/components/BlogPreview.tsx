@@ -1118,87 +1118,115 @@ export const BlogPreview: React.FC<BlogPreviewProps> = ({ deviceMode, darkMode }
               })()
             ) : (
               /* ================================================
-                 2-COLUMN MODULE BENTO FEED GRID
+                 8-POST RESPONSIVE MODULE BENTO FEED GRID (2x4 / BALANCED)
                  ================================================ */
-              <div className={`grid gap-5 ${deviceMode === 'desktop' ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                {filteredPosts.map((post) => {
-                  const isFeaturedWide = Boolean(post.sheetDeck) && deviceMode === 'desktop';
-                  return (
-                    <article
-                      key={post.id}
-                      className={`${isFeaturedWide ? 'col-span-2' : ''} relative flex flex-col justify-between ${deviceMode === 'mobile' ? 'p-4' : 'p-5 sm:p-6'} rounded-2xl border overflow-hidden transition-all duration-200 hover:-translate-y-0.5 ${bgSurface} ${
-                        darkMode ? 'hover:border-sky-500/40 hover:shadow-lg hover:shadow-black/40' : 'hover:border-blue-300 hover:shadow-md hover:shadow-blue-500/5'
-                      } group`}
-                    >
-                      <div className="pointer-events-none absolute top-0 left-6 right-6 h-px bg-gradient-to-r from-transparent via-blue-500/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200" />
+              (() => {
+                const isGridTwoCol = deviceMode !== 'mobile';
+                const regularIndices = filteredPosts
+                  .map((p, idx) => ({ idx, isFeatured: Boolean(p.sheetDeck) && isGridTwoCol }))
+                  .filter((item) => !item.isFeatured)
+                  .map((item) => item.idx);
+                const orphanBalanceIdx =
+                  isGridTwoCol && regularIndices.length > 1 && regularIndices.length % 2 === 1
+                    ? regularIndices[regularIndices.length - 1]
+                    : -1;
 
-                      <div>
-                        {/* Auto-generated Adaptive Topic Vector Cover Art */}
-                        {renderTopicCoverSvg(post, darkMode)}
-
-                        {/* Clean Unboxed Metadata */}
-                        <div className={`flex flex-wrap items-center gap-2 mb-2 text-xs font-medium ${textMuted}`}>
-                          <span className={`${textAccent} font-semibold`}>{post.category}</span>
-                          <span aria-hidden="true">&middot;</span>
-                          <span className="tabular-nums">{post.date}</span>
-                          <span aria-hidden="true">&middot;</span>
-                          <span>{post.readTime}</span>
-                        </div>
-
-                        <h2
-                          onClick={() => {
-                            setSelectedPostId(post.id);
-                            setShowFullArticle(true);
-                          }}
-                          className={`font-display ${
-                            deviceMode === 'mobile'
-                              ? 'text-lg'
-                              : isFeaturedWide
-                                ? 'text-xl sm:text-2xl'
-                                : 'text-lg sm:text-xl'
-                          } font-bold tracking-tight mb-2 cursor-pointer transition-colors leading-snug text-balance ${textMain} ${
-                            darkMode ? 'group-hover:text-sky-400' : 'group-hover:text-blue-600'
-                          }`}
-                        >
-                          {post.title}
-                        </h2>
-
-                        <p className={`text-xs sm:text-sm leading-relaxed mb-4 ${textMuted}`}>
-                          {post.excerpt}
-                        </p>
-
-                        {post.sheetDeck && (
-                          <div className="mb-4">
-                            <SheetDeckPreview tabs={post.sheetDeck} darkMode={darkMode} compact={deviceMode === 'mobile'} />
-                          </div>
-                        )}
+                return (
+                  <div className="space-y-3">
+                    {!searchQuery && (
+                      <div className={`flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] ${textMuted}`}>
+                        <span className="font-semibold">
+                          Feed Beranda · Menampilkan {filteredPosts.length} Postingan Terbaru
+                        </span>
+                        <span className="font-mono">
+                          Standar Blogger: 8 post / halaman
+                        </span>
                       </div>
+                    )}
+                    <div className={`grid gap-5 ${isGridTwoCol ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                      {filteredPosts.map((post, postIdx) => {
+                        const isFeaturedWide = Boolean(post.sheetDeck) && isGridTwoCol;
+                        const isBalancedWide = postIdx === orphanBalanceIdx;
+                        const spanFullRow = isFeaturedWide || isBalancedWide;
+                        return (
+                          <article
+                            key={post.id}
+                            className={`${spanFullRow ? 'col-span-2' : ''} relative flex flex-col justify-between ${deviceMode === 'mobile' ? 'p-4' : 'p-5 sm:p-6'} rounded-2xl border overflow-hidden transition-all duration-200 hover:-translate-y-0.5 ${bgSurface} ${
+                              darkMode ? 'hover:border-sky-500/40 hover:shadow-lg hover:shadow-black/40' : 'hover:border-blue-300 hover:shadow-md hover:shadow-blue-500/5'
+                            } group`}
+                          >
+                            <div className="pointer-events-none absolute top-0 left-6 right-6 h-px bg-gradient-to-r from-transparent via-blue-500/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200" />
 
-                      <div className={`flex items-center justify-between pt-3.5 border-t text-xs ${darkMode ? 'border-slate-800/80' : 'border-slate-100'}`}>
-                        <div className={`flex flex-wrap gap-2 ${textMuted}`}>
-                          {post.tags.slice(0, 2).map((tag, idx) => (
-                            <span key={idx} className="text-[11px] font-medium">
-                              #{tag}
-                            </span>
-                          ))}
-                        </div>
+                            <div>
+                              {/* Auto-generated Adaptive Topic Vector Cover Art */}
+                              {renderTopicCoverSvg(post, darkMode)}
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedPostId(post.id);
-                            setShowFullArticle(true);
-                          }}
-                          className={`inline-flex items-center gap-1 font-bold ${textAccent} group-hover:translate-x-1 transition-transform whitespace-nowrap shrink-0`}
-                        >
-                          Buka Modul
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
+                              {/* Clean Unboxed Metadata */}
+                              <div className={`flex flex-wrap items-center gap-2 mb-2 text-xs font-medium ${textMuted}`}>
+                                <span className={`${textAccent} font-semibold`}>{post.category}</span>
+                                <span aria-hidden="true">&middot;</span>
+                                <span className="tabular-nums">{post.date}</span>
+                                <span aria-hidden="true">&middot;</span>
+                                <span>{post.readTime}</span>
+                              </div>
+
+                              <h2
+                                onClick={() => {
+                                  setSelectedPostId(post.id);
+                                  setShowFullArticle(true);
+                                }}
+                                className={`font-display ${
+                                  deviceMode === 'mobile'
+                                    ? 'text-lg'
+                                    : spanFullRow
+                                      ? 'text-xl sm:text-2xl'
+                                      : 'text-lg sm:text-xl'
+                                } font-bold tracking-tight mb-2 cursor-pointer transition-colors leading-snug text-balance ${textMain} ${
+                                  darkMode ? 'group-hover:text-sky-400' : 'group-hover:text-blue-600'
+                                }`}
+                              >
+                                {post.title}
+                              </h2>
+
+                              <p className={`text-xs sm:text-sm leading-relaxed mb-4 ${textMuted}`}>
+                                {post.excerpt}
+                              </p>
+
+                              {post.sheetDeck && (
+                                <div className="mb-4">
+                                  <SheetDeckPreview tabs={post.sheetDeck} darkMode={darkMode} compact={deviceMode === 'mobile'} />
+                                </div>
+                              )}
+                            </div>
+
+                            <div className={`flex items-center justify-between pt-3.5 border-t text-xs ${darkMode ? 'border-slate-800/80' : 'border-slate-100'}`}>
+                              <div className={`flex flex-wrap gap-2 ${textMuted}`}>
+                                {post.tags.slice(0, 2).map((tag, idx) => (
+                                  <span key={idx} className="text-[11px] font-medium">
+                                    #{tag}
+                                  </span>
+                                ))}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedPostId(post.id);
+                                  setShowFullArticle(true);
+                                }}
+                                className={`inline-flex items-center gap-1 font-bold ${textAccent} group-hover:translate-x-1 transition-transform whitespace-nowrap shrink-0`}
+                              >
+                                Buka Modul
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()
             )}
           </main>
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BlogPreview } from './components/BlogPreview';
 import { CodeViewer } from './components/CodeViewer';
 import { SeoAuditPanel } from './components/SeoAuditPanel';
@@ -8,6 +8,76 @@ import { FuturisticLogoS } from './components/FuturisticEmblems';
 import { TkjCoverGallery } from './components/TkjCoverGallery';
 import { AiSvgGenerator } from './components/AiSvgGenerator';
 import { TKJ_COVER_COMBINATIONS } from './data/tkjCoverCombinations';
+import { CmsDatabaseTab } from './components/cms/CmsDatabaseTab';
+import { CmsStructuredEditorTab } from './components/cms/CmsStructuredEditorTab';
+import { CmsVisualStudioTab } from './components/cms/CmsVisualStudioTab';
+import { onAuthStateChanged } from 'firebase/auth';
+import { CmsQaAuditorTab } from './components/cms/CmsQaAuditorTab';
+import { CmsBankAndSettingsTab } from './components/cms/CmsBankAndSettingsTab';
+import { CmsOrchestratorTab } from './components/cms/CmsOrchestratorTab';
+import {
+  FIREBASE_APP_CONFIG,
+  firebaseAuth,
+  signInWithGoogleFirebase,
+  signOutFirebase,
+  testFirestoreConnection,
+} from './firebase/firebaseClient';
+import {
+  appendAgentLogToFirestore,
+  deleteChapterFromFirestore,
+  ensureFirestoreInitialized,
+  saveChapterToFirestore,
+  saveCmsSettingsToFirestore,
+  subscribeAgentLogs,
+  subscribeChapters,
+  subscribeCmsSettings,
+  subscribeQuestions,
+} from './firebase/firestoreCmsStore';
+import type {
+  AgentDelegationLog,
+  ApiKeySlotMetadata,
+  CmsConnectionSettings,
+  ErlanggaAuditNote,
+  ErlanggaCmsPost,
+  ErlanggaUlanganAkhir,
+  ErlanggaVisualAsset,
+  FirebaseSyncStatus,
+  FirestoreQuestionBankDoc,
+  OrchestratorRetryItem,
+  ProBloggerAuditReport,
+  ScannedBloggerPostItem,
+  VisualStudioHandoffPayload,
+} from './types/erlanggaCms';
+import {
+  deletePostInAppsScript,
+  fetchPostsFromAppsScript,
+  isValidAppsScriptUrl,
+  loadCmsConnectionSettings,
+  loadLocalCmsPosts,
+  normalizeLoadedCmsPost,
+  saveCmsConnectionSettings,
+  saveLocalCmsPosts,
+  savePostToAppsScript,
+} from './utils/appsScriptSync';
+import {
+  fetchBloggerPostsBatch,
+  fetchUserBloggerBlogs,
+  publishOrUpdateBloggerPost,
+  requestBloggerOAuthToken,
+  revokeBloggerOAuthToken,
+  type BloggerSelfBlogSummary,
+} from './utils/bloggerApi';
+import { auditRawBloggerPostHtml, buildProBloggerAuditReport } from './utils/cmsQaAudit';
+import { sanitizeTheorySvg } from './utils/svgSanitizer';
+import {
+  applyBankSoalToPost,
+  type GenerateBankSoalPayload,
+} from './utils/bankSoalGenerator';
+import {
+  buildCatalogBlueprintSvg,
+  buildStarterPostFromCatalogItem,
+  type FaseFCatalogChapter,
+} from './data/tjktFaseFCatalog';
 import {
   Smartphone,
   Tablet,
@@ -23,16 +93,1382 @@ import {
   Check,
   Copy,
   LayoutGrid,
-  Wand2
+  Wand2,
+  Database,
+  FileEdit,
+  Image as ImageIcon,
+  ShieldCheck,
+  Settings2,
+  X,
+  AlertTriangle,
+  CheckCircle2,
+  Bot,
 } from 'lucide-react';
 
+type StudioSuite = 'cms' | 'theme';
+type CmsTabId = 'database' | 'editor' | 'visuals' | 'qa' | 'agent' | 'settings';
+type ThemeTabId = 'preview' | 'covers' | 'svg-ai' | 'code' | 'audit';
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'preview' | 'covers' | 'svg-ai' | 'code' | 'audit'>('preview');
+  // Workspace suite switcher: Simonmurd AI CMS vs Theme XML & Blog Preview
+  const [studioSuite, setStudioSuite] = useState<StudioSuite>('cms');
+  const [cmsTab, setCmsTab] = useState<CmsTabId>('database');
+  const [themeTab, setThemeTab] = useState<ThemeTabId>('preview');
+
+  // Legacy Theme XML & Blog Preview state
   const [deviceMode, setDeviceMode] = useState<'mobile' | 'tablet' | 'desktop'>('desktop');
   const [darkModePreview, setDarkModePreview] = useState<boolean>(true);
   const [isGuideOpen, setIsGuideOpen] = useState<boolean>(false);
   const [copiedQuick, setCopiedQuick] = useState<boolean>(false);
 
+  // Simonmurd AI CMS state
+  const [settings, setSettings] = useState<CmsConnectionSettings>(() => loadCmsConnectionSettings());
+  const [posts, setPosts] = useState<ErlanggaCmsPost[]>(() => loadLocalCmsPosts());
+  const [geminiConfigured, setGeminiConfigured] = useState<boolean | null>(null);
+  const [isSyncingSheets, setIsSyncingSheets] = useState<boolean>(false);
+  const [sheetsSyncMessage, setSheetsSyncMessage] = useState<string | null>(null);
+  const [isPublishingBlogger, setIsPublishingBlogger] = useState<boolean>(false);
+
+  // Firebase Firestore Real-Time State
+  const [firebaseStatus, setFirebaseStatus] = useState<FirebaseSyncStatus>({
+    configured: true,
+    connectionChecked: false,
+    connectionHealthy: false,
+    userUid: null,
+    userEmail: null,
+    emailVerified: false,
+    authLoading: true,
+    migrating: false,
+    migratedCount: 0,
+    activeSource: 'local_fallback',
+    firestoreProjectId: FIREBASE_APP_CONFIG.projectId,
+    firestoreDatabaseId: FIREBASE_APP_CONFIG.firestoreDatabaseId,
+  });
+  const [firestoreQuestions, setFirestoreQuestions] = useState<FirestoreQuestionBankDoc[]>([]);
+
+  // 12-Slot Multi-Provider API Key Pool + Master Orchestrator State
+  const [keyPoolSlots, setKeyPoolSlots] = useState<ApiKeySlotMetadata[]>([]);
+  const [isTestingKeys, setIsTestingKeys] = useState<boolean>(false);
+  const [agentHistoryLogs, setAgentHistoryLogs] = useState<AgentDelegationLog[]>([]);
+  const [agentLiveLogs, setAgentLiveLogs] = useState<AgentDelegationLog[]>([]);
+  const [isOrchestrating, setIsOrchestrating] = useState<boolean>(false);
+  const [orchestratorSummary, setOrchestratorSummary] = useState<string | null>(null);
+  const [orchestratorUpdatedIds, setOrchestratorUpdatedIds] = useState<string[]>([]);
+  const [orchestratorRetryQueue, setOrchestratorRetryQueue] = useState<OrchestratorRetryItem[]>([]);
+  const orchestratorAbortRef = useRef<AbortController | null>(null);
+
+  // Google Identity Services OAuth token kept strictly in React memory (never persisted)
+  const [bloggerAccessToken, setBloggerAccessToken] = useState<string | null>(null);
+  const [oauthBlogs, setOauthBlogs] = useState<BloggerSelfBlogSummary[]>([]);
+  const [isAuthenticatingOAuth, setIsAuthenticatingOAuth] = useState<boolean>(false);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+
+  // Safe Read-Only Batch Blogger Audit Scanner + Quick Handoffs
+  const [scannedBloggerPosts, setScannedBloggerPosts] = useState<ScannedBloggerPostItem[]>([]);
+  const [bloggerBatchNextToken, setBloggerBatchNextToken] = useState<string | undefined>(undefined);
+  const [isScanningBloggerBatch, setIsScanningBloggerBatch] = useState<boolean>(false);
+  const [bloggerScanError, setBloggerScanError] = useState<string | null>(null);
+  const [inspectedBloggerPost, setInspectedBloggerPost] = useState<ScannedBloggerPostItem | null>(null);
+  const [visualHandoff, setVisualHandoff] = useState<VisualStudioHandoffPayload | null>(null);
+  const [editorSuggestedPrompt, setEditorSuggestedPrompt] = useState<string | null>(null);
+
+  // Transient notification banner (replaces alert/popup)
+  const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  const showToast = useCallback((kind: 'success' | 'error', text: string) => {
+    setToast({ kind, text });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 6500);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const refreshKeyPoolStatus = useCallback(
+    async (disabledList: string[] = settings.disabledKeySlots || []) => {
+      try {
+        const qs = disabledList.length > 0 ? `?disabled=${encodeURIComponent(disabledList.join(','))}` : '';
+        const resp = await fetch(`/api/ai/keys/status${qs}`);
+        const data = (await resp.json().catch(() => ({}))) as { slots?: ApiKeySlotMetadata[] };
+        if (resp.ok && Array.isArray(data.slots)) {
+          setKeyPoolSlots(data.slots);
+          setGeminiConfigured(
+            data.slots.some((s) => s.provider === 'gemini' && s.configuredOnServer)
+          );
+          return data.slots;
+        }
+      } catch {
+        // Keep existing slots state
+      }
+      return null;
+    },
+    [settings.disabledKeySlots]
+  );
+
+  // Check server-side AI key pool & Firestore connection on mount
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((res) => res.json())
+      .then((data: { geminiConfigured?: boolean }) => {
+        if (active) setGeminiConfigured(Boolean(data?.geminiConfigured));
+      })
+      .catch(() => {
+        if (active) setGeminiConfigured(false);
+      });
+
+    void refreshKeyPoolStatus();
+
+    void testFirestoreConnection().then((probe) => {
+      if (!active) return;
+      setFirebaseStatus((prev) => ({
+        ...prev,
+        connectionChecked: true,
+        connectionHealthy: probe.ok,
+        connectionError: probe.error,
+      }));
+    });
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Firebase Auth & Real-Time Firestore Listeners + Non-Destructive Auto-Migration
+  useEffect(() => {
+    let unsubChapters: (() => void) | null = null;
+    let unsubQuestions: (() => void) | null = null;
+    let unsubSettings: (() => void) | null = null;
+    let unsubLogs: (() => void) | null = null;
+
+    const cleanupSubscriptions = () => {
+      unsubChapters?.();
+      unsubQuestions?.();
+      unsubSettings?.();
+      unsubLogs?.();
+      unsubChapters = null;
+      unsubQuestions = null;
+      unsubSettings = null;
+      unsubLogs = null;
+    };
+
+    const unsubAuth = onAuthStateChanged(firebaseAuth, async (user) => {
+      cleanupSubscriptions();
+
+      if (!user || !user.emailVerified) {
+        setFirebaseStatus((prev) => ({
+          ...prev,
+          userUid: user?.uid || null,
+          userEmail: user?.email || null,
+          emailVerified: Boolean(user?.emailVerified),
+          authLoading: false,
+          migrating: false,
+          activeSource: 'local_fallback',
+        }));
+        return;
+      }
+
+      setFirebaseStatus((prev) => ({
+        ...prev,
+        userUid: user.uid,
+        userEmail: user.email || null,
+        emailVerified: true,
+        authLoading: false,
+        migrating: true,
+        connectionChecked: true,
+        connectionHealthy: true,
+        connectionError: undefined,
+      }));
+
+      try {
+        const localSnapshotPosts = loadLocalCmsPosts();
+        const localSnapshotSettings = loadCmsConnectionSettings();
+        const initRes = await ensureFirestoreInitialized({
+          uid: user.uid,
+          email: user.email || null,
+          localPosts: localSnapshotPosts,
+          localSettings: localSnapshotSettings,
+        });
+
+        setFirebaseStatus((prev) => ({
+          ...prev,
+          migrating: false,
+          migratedCount: initRes.migratedChapters || prev.migratedCount,
+          activeSource: 'firestore',
+          lastSyncAt: new Date().toISOString(),
+        }));
+
+        if (initRes.migratedChapters > 0) {
+          showToast(
+            'success',
+            `Migrasi otomatis selesai: ${initRes.migratedChapters} bab & bank soal tersimpan real-time di Firebase Firestore.`
+          );
+        }
+
+        unsubChapters = subscribeChapters(user.uid, (remotePosts) => {
+          if (remotePosts.length > 0) {
+            setPosts(remotePosts);
+            saveLocalCmsPosts(remotePosts);
+          }
+          setFirebaseStatus((prev) => ({
+            ...prev,
+            activeSource: 'firestore',
+            lastSyncAt: new Date().toISOString(),
+          }));
+        });
+
+        unsubQuestions = subscribeQuestions(user.uid, (questions) => {
+          setFirestoreQuestions(questions);
+        });
+
+        unsubSettings = subscribeCmsSettings(user.uid, (remote) => {
+          if (!remote) return;
+          if (remote.settings) {
+            setSettings((prev) => {
+              const merged: CmsConnectionSettings = {
+                ...prev,
+                ...remote.settings,
+              };
+              saveCmsConnectionSettings(merged);
+              return merged;
+            });
+          }
+          if (typeof remote.migratedChapterCount === 'number' && remote.migratedChapterCount > 0) {
+            setFirebaseStatus((prev) => ({
+              ...prev,
+              migratedCount: remote.migratedChapterCount || prev.migratedCount,
+            }));
+          }
+        });
+
+        unsubLogs = subscribeAgentLogs(user.uid, (logs) => {
+          setAgentHistoryLogs(logs);
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Gagal menghubungkan ke Firebase Firestore.';
+        setFirebaseStatus((prev) => ({
+          ...prev,
+          migrating: false,
+          connectionHealthy: false,
+          connectionError: msg,
+          activeSource: 'local_fallback',
+        }));
+      }
+    });
+
+    return () => {
+      cleanupSubscriptions();
+      unsubAuth();
+    };
+  }, [showToast]);
+
+  // Active post resolved safely
+  const activePost = useMemo(() => {
+    return posts.find((p) => p.id === settings.activePostId) || posts[0];
+  }, [posts, settings.activePostId]);
+
+  const handleUpdateSettings = useCallback(
+    (next: CmsConnectionSettings) => {
+      setSettings(next);
+      saveCmsConnectionSettings(next);
+      const user = firebaseAuth.currentUser;
+      if (user && user.emailVerified) {
+        void saveCmsSettingsToFirestore({
+          uid: user.uid,
+          settings: next,
+          keyPoolMetadata: keyPoolSlots,
+        }).catch(() => undefined);
+      }
+    },
+    [keyPoolSlots]
+  );
+
+  const handleSelectPost = useCallback(
+    (postId: string) => {
+      handleUpdateSettings({ ...settings, activePostId: postId });
+    },
+    [handleUpdateSettings, settings]
+  );
+
+  // Sync from Google Sheets if Web App URL is configured
+  const handleSyncFromSheets = useCallback(async () => {
+    if (!isValidAppsScriptUrl(settings.appsScriptUrl)) {
+      setCmsTab('settings');
+      setSheetsSyncMessage(
+        'URL Google Apps Script belum diisi. Mode penyimpanan lokal aktif sementara.'
+      );
+      return;
+    }
+
+    setIsSyncingSheets(true);
+    setSheetsSyncMessage(null);
+    try {
+      const remotePosts = await fetchPostsFromAppsScript(settings.appsScriptUrl);
+      if (remotePosts.length > 0) {
+        setPosts(remotePosts);
+        saveLocalCmsPosts(remotePosts);
+        if (!remotePosts.some((p) => p.id === settings.activePostId)) {
+          handleUpdateSettings({ ...settings, activePostId: remotePosts[0].id });
+        }
+        setSheetsSyncMessage(
+          `Sinkronisasi berhasil: ${remotePosts.length} bab dimuat dari Google Sheets.`
+        );
+      } else {
+        setSheetsSyncMessage(
+          'Sheet SimonmurdPosts masih kosong. Bab lokal studio siap disimpan ke Sheets.'
+        );
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal menyinkronkan Google Sheets.';
+      setSheetsSyncMessage(msg);
+      showToast('error', msg);
+    } finally {
+      setIsSyncingSheets(false);
+    }
+  }, [handleUpdateSettings, settings, showToast]);
+
+  // Initial background load from Google Sheets if URL already saved
+  useEffect(() => {
+    if (isValidAppsScriptUrl(settings.appsScriptUrl)) {
+      void handleSyncFromSheets();
+    }
+    // Run only once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleChangeActivePost = useCallback((updated: ErlanggaCmsPost) => {
+    setPosts((prev) => {
+      const next = prev.map((p) => (p.id === updated.id ? updated : p));
+      saveLocalCmsPosts(next);
+      return next;
+    });
+  }, []);
+
+  const handleSavePost = useCallback(
+    async (postToSave: ErlanggaCmsPost) => {
+      const stamped: ErlanggaCmsPost = {
+        ...postToSave,
+        updated_at: new Date().toISOString(),
+      };
+      setPosts((prev) => {
+        const exists = prev.some((p) => p.id === stamped.id);
+        const next = exists
+          ? prev.map((p) => (p.id === stamped.id ? stamped : p))
+          : [stamped, ...prev];
+        saveLocalCmsPosts(next);
+        return next;
+      });
+
+      const user = firebaseAuth.currentUser;
+      let savedToFirestore = false;
+      if (user && user.emailVerified) {
+        try {
+          await saveChapterToFirestore({
+            uid: user.uid,
+            email: user.email || null,
+            post: stamped,
+          });
+          savedToFirestore = true;
+        } catch (fsErr: unknown) {
+          const msg = fsErr instanceof Error ? fsErr.message : 'Gagal menyimpan ke Firestore.';
+          showToast('error', `Tersimpan lokal, namun Firestore gagal: ${msg}`);
+        }
+      }
+
+      if (isValidAppsScriptUrl(settings.appsScriptUrl)) {
+        try {
+          await savePostToAppsScript(settings.appsScriptUrl, stamped);
+          setSheetsSyncMessage(
+            `Bab "${stamped.meta.judul_bab}" tersimpan ke ${savedToFirestore ? 'Firestore, ' : ''}Google Sheets & lokal.`
+          );
+          showToast(
+            'success',
+            savedToFirestore
+              ? 'Bab berhasil disimpan ke Firebase Firestore, Google Sheets & cache lokal.'
+              : 'Bab berhasil disimpan ke Google Sheets & penyimpanan lokal.'
+          );
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Gagal menyimpan ke Google Sheets.';
+          showToast('error', `Tersimpan lokal, namun Sheets gagal: ${msg}`);
+        }
+      } else if (savedToFirestore) {
+        showToast('success', 'Bab & bank soal tersimpan real-time ke Firebase Firestore.');
+      } else {
+        showToast('success', 'Perubahan bab tersimpan di cache lokal studio.');
+      }
+    },
+    [settings.appsScriptUrl, showToast]
+  );
+
+  const handleDeletePost = useCallback(
+    async (postId: string) => {
+      if (posts.length <= 1) return;
+      const remaining = posts.filter((p) => p.id !== postId);
+      setPosts(remaining);
+      saveLocalCmsPosts(remaining);
+      if (settings.activePostId === postId && remaining[0]) {
+        handleUpdateSettings({ ...settings, activePostId: remaining[0].id });
+      }
+
+      const user = firebaseAuth.currentUser;
+      if (user && user.emailVerified) {
+        await deleteChapterFromFirestore(postId).catch(() => undefined);
+      }
+
+      if (isValidAppsScriptUrl(settings.appsScriptUrl)) {
+        try {
+          await deletePostInAppsScript(settings.appsScriptUrl, postId);
+          showToast('success', 'Bab dihapus dari studio, Firestore, dan Google Sheets.');
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Gagal menghapus dari Sheets.';
+          showToast('error', `Dihapus lokal, namun Sheets gagal: ${msg}`);
+        }
+      } else {
+        showToast('success', 'Bab dihapus dari studio & cache lokal.');
+      }
+    },
+    [handleUpdateSettings, posts, settings, showToast]
+  );
+
+  const handleCreateBlankPost = useCallback(() => {
+    const nextNum = posts.length + 1;
+    const newPost: ErlanggaCmsPost = {
+      id: `bab-${nextNum}-${Date.now()}`,
+      blogger_post_id: '',
+      blogger_url: '',
+      status: 'draft',
+      updated_at: new Date().toISOString(),
+      meta: {
+        nomor_bab: `Bab ${nextNum}`,
+        judul_bab: 'Materi Baru TJKT Kurikulum Merdeka',
+        mapel: 'Teknik Jaringan Komputer dan Telekomunikasi',
+        kd_pengetahuan: '3.x Memahami konsep dasar sistem jaringan dan keamanan perangkat.',
+        kd_keterampilan: '4.x Menerapkan instalasi serta pengujian perangkat jaringan.',
+        labels: ['TJKT', 'Kurikulum Merdeka', 'Materi SMK'],
+        seo_description: 'Ringkasan modul pembelajaran SMK TJKT terstruktur standar Simonmurd.',
+      },
+      pendahuluan: {
+        teks_pengantar:
+          'Tuliskan pengantar kontekstual yang menghubungkan konsep bab ini dengan praktik nyata di bengkel TJKT maupun lingkungan industri.',
+        pertanyaan_pemantik:
+          'Mengapa prosedur standar industri harus diterapkan sebelum mengoperasikan perangkat jaringan?',
+      },
+      sub_bab: [
+        {
+          kode_sub: 'A',
+          judul_sub: 'Konsep Dasar & Ruang Lingkup',
+          uraian_html:
+            '<p>Uraikan prinsip dasar materi pada sub-bab ini dengan bahasa teknis yang jelas bagi siswa SMK kelas X–XII.</p>',
+          info_tik: 'Tambahkan catatan standar industri atau praktik terbaik lapangan pada bagian ini.',
+          arti_kata: [{ istilah: 'Topologi', definisi: 'Pola keterhubungan fisik atau logis antarperangkat jaringan.' }],
+          contoh_soal: {
+            soal: 'Sebutkan dua langkah verifikasi sebelum memulai konfigurasi perangkat jaringan.',
+            penyelesaian: 'Lakukan pemeriksaan konektivitas fisik dan cadangkan konfigurasi awal terlebih dahulu.',
+          },
+          zona_aktivitas: {
+            uji_pengetahuan: ['Jelaskan kembali tujuan utama materi pada sub-bab ini.'],
+            praktikum: ['Lakukan observasi perangkat keras atau simulasi Packet Tracer sesuai panduan guru.'],
+            eksperimen: [],
+          },
+        },
+      ],
+      rangkuman: [
+        'Tuliskan poin rangkuman konsep inti Sub-Bab A.',
+        'Tuliskan poin praktik terbaik keselamatan atau konfigurasi.',
+      ],
+      ulangan_akhir: {
+        pilihan_ganda: [
+          {
+            nomor: 1,
+            pertanyaan: 'Langkah pertama sebelum mengubah konfigurasi perangkat produksi adalah...',
+            opsi: [
+              'Mencadangkan (backup) konfigurasi berjalan',
+              'Mematikan seluruh sumber daya gedung',
+              'Menghapus seluruh tabel routing',
+              'Mengganti kabel power tanpa izin',
+              'Membiarkan log sistem penuh',
+            ],
+            kunci: 'a',
+            pembahasan: 'Backup memastikan konfigurasi dapat dipulihkan cepat jika terjadi kesalahan.',
+          },
+        ],
+        esai: [
+          {
+            nomor: 1,
+            pertanyaan: 'Mengapa dokumentasi teknis penting dalam pengelolaan jaringan SMK?',
+            kunci_jawaban: 'Mempercepat troubleshooting, memudahkan audit, dan menjaga konsistensi tim.',
+          },
+        ],
+        praktik: 'Susun laporan praktikum singkat beserta diagram atau tangkapan hasil pengujian.',
+      },
+      visual_assets: [],
+      catatan_audit_ai: [],
+    };
+
+    const nextPosts = [newPost, ...posts];
+    setPosts(nextPosts);
+    saveLocalCmsPosts(nextPosts);
+    handleUpdateSettings({ ...settings, activePostId: newPost.id });
+    const fbUser = firebaseAuth.currentUser;
+    if (fbUser && fbUser.emailVerified) {
+      void saveChapterToFirestore({
+        uid: fbUser.uid,
+        email: fbUser.email || null,
+        post: newPost,
+      }).catch(() => undefined);
+    }
+    setCmsTab('editor');
+    showToast('success', 'Bab kosong baru dibuat. Silakan isi atau gunakan AI Targeted Edit.');
+  }, [handleUpdateSettings, posts, settings, showToast]);
+
+  const handleCreateFaseFDraft = useCallback(
+    async (item: FaseFCatalogChapter, openInEditor = true) => {
+      const existing = posts.find((p) => p.id === item.id);
+      if (existing) {
+        handleUpdateSettings({ ...settings, activePostId: existing.id });
+        if (openInEditor) setCmsTab('editor');
+        return;
+      }
+      const starter = buildStarterPostFromCatalogItem(item);
+      await handleSavePost(starter);
+      handleUpdateSettings({ ...settings, activePostId: starter.id });
+      if (openInEditor) setCmsTab('editor');
+    },
+    [handleSavePost, handleUpdateSettings, posts, settings]
+  );
+
+  const handleGenerateFaseFChapterAi = useCallback(
+    async (
+      item: FaseFCatalogChapter,
+      options?: { openInEditor?: boolean }
+    ): Promise<ErlanggaCmsPost> => {
+      const resp = await fetch('/api/cms/generate-chapter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: item.id,
+          bookNumber: item.bookNumber,
+          bookTitle: item.bookTitle,
+          nomorBab: item.nomorBab,
+          title: item.title,
+          focus: item.focus,
+          mapel: item.mapel,
+          diagramHint: item.diagramHint,
+          subBabOutline: item.subBabOutline,
+          labels: item.labels,
+          includeHeroSvg: true,
+          disabledKeySlots: settings.disabledKeySlots || [],
+          allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        post?: ErlanggaCmsPost;
+        error?: string;
+      };
+      if (!resp.ok || !data.post) {
+        throw new Error(data.error || `Gagal menyusun artikel bab AI (HTTP ${resp.status}).`);
+      }
+
+      const normalized = normalizeLoadedCmsPost(data.post) || data.post;
+      if (!normalized.visual_assets || normalized.visual_assets.length === 0) {
+        normalized.visual_assets = [
+          {
+            id: `vis-${item.id}-hero`,
+            placement: 'hero',
+            target_sub_kode: 'hero',
+            type: 'SVG',
+            judul: `Peta Konsep ${item.title}`,
+            caption: `Alur kompetensi ${item.nomorBab} (${item.bookTitle}).`,
+            svg_code: buildCatalogBlueprintSvg(item),
+            token_cost: 0,
+            consistency_note: `Blueprint SVG fallback untuk ${item.bookTitle} ${item.nomorBab}.`,
+          },
+        ];
+      }
+
+      await handleSavePost(normalized);
+      handleUpdateSettings({ ...settings, activePostId: normalized.id });
+      if (options?.openInEditor) {
+        setCmsTab('editor');
+      }
+      showToast('success', `${item.nomorBab} (${item.title}) berhasil disusun lengkap oleh AI.`);
+      return normalized;
+    },
+    [handleSavePost, handleUpdateSettings, settings, showToast]
+  );
+
+  const handleImportFromBloggerUrl = useCallback(
+    async (url: string) => {
+      const fetchResp = await fetch('/api/svg-theory/fetch-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      const fetched = (await fetchResp.json().catch(() => ({}))) as {
+        title?: string;
+        suggestedCategory?: string;
+        postBodyHtml?: string;
+        plainText?: string;
+        error?: string;
+      };
+      if (!fetchResp.ok) {
+        throw new Error(fetched.error || `Gagal mengambil URL artikel (HTTP ${fetchResp.status}).`);
+      }
+
+      const structResp = await fetch('/api/cms/structure-from-raw', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: fetched.title || 'Artikel Impor Blogger',
+          category: fetched.suggestedCategory || 'TJKT SMK',
+          rawContent: fetched.plainText || fetched.postBodyHtml || '',
+        }),
+      });
+      const structData = (await structResp.json().catch(() => ({}))) as {
+        structured?: Record<string, unknown>;
+        error?: string;
+      };
+      if (!structResp.ok || !structData.structured) {
+        throw new Error(structData.error || `Gagal menyusun rubrik JSON (HTTP ${structResp.status}).`);
+      }
+
+      const candidate = normalizeLoadedCmsPost({
+        id: `import-${Date.now()}`,
+        blogger_post_id: '',
+        blogger_url: url,
+        status: 'draft',
+        updated_at: new Date().toISOString(),
+        ...structData.structured,
+        visual_assets: [],
+        catatan_audit_ai: [],
+      });
+
+      if (!candidate) {
+        throw new Error('Hasil konversi JSON artikel tidak valid.');
+      }
+
+      await handleSavePost(candidate);
+      handleUpdateSettings({ ...settings, activePostId: candidate.id });
+      setCmsTab('editor');
+    },
+    [handleSavePost, handleUpdateSettings, settings]
+  );
+
+  // Google Identity Services OAuth sign-in
+  const handleGoogleSignIn = useCallback(async () => {
+    setOauthError(null);
+    setIsAuthenticatingOAuth(true);
+    try {
+      const { accessToken } = await requestBloggerOAuthToken(settings.oauthClientId);
+      setBloggerAccessToken(accessToken);
+      const blogs = await fetchUserBloggerBlogs(accessToken);
+      setOauthBlogs(blogs);
+      if (!settings.bloggerBlogId && blogs[0]?.id) {
+        handleUpdateSettings({ ...settings, bloggerBlogId: blogs[0].id });
+      }
+      showToast('success', `OAuth Blogger aktif (${blogs.length} blog ditemukan).`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Otorisasi Google Blogger gagal.';
+      setOauthError(msg);
+      showToast('error', msg);
+    } finally {
+      setIsAuthenticatingOAuth(false);
+    }
+  }, [handleUpdateSettings, settings, showToast]);
+
+  const handleGoogleSignOut = useCallback(() => {
+    if (bloggerAccessToken) {
+      revokeBloggerOAuthToken(bloggerAccessToken);
+    }
+    setBloggerAccessToken(null);
+    setOauthBlogs([]);
+    showToast('success', 'Sesi OAuth Google Blogger telah diputuskan dari memori browser.');
+  }, [bloggerAccessToken, showToast]);
+
+  // Publish or In-Place Update to Blogger API v3
+  const handlePublishToBlogger = useCallback(
+    async (postToPublish: ErlanggaCmsPost) => {
+      if (!settings.bloggerBlogId.trim()) {
+        setCmsTab('settings');
+        showToast('error', 'Isi Blogger Blog ID terlebih dahulu pada tab Bank Soal & Koneksi.');
+        return;
+      }
+      if (!bloggerAccessToken) {
+        setCmsTab('settings');
+        showToast(
+          'error',
+          'Silakan klik "Masuk Google Blogger" pada tab Bank Soal & Koneksi sebelum menerbitkan.'
+        );
+        return;
+      }
+
+      setIsPublishingBlogger(true);
+      try {
+        const res = await publishOrUpdateBloggerPost({
+          blogId: settings.bloggerBlogId,
+          accessToken: bloggerAccessToken,
+          postData: postToPublish,
+        });
+        const syncedPost: ErlanggaCmsPost = {
+          ...postToPublish,
+          blogger_post_id: res.id,
+          blogger_url: res.url || postToPublish.blogger_url,
+          status: 'published',
+          updated_at: res.updated,
+        };
+        await handleSavePost(syncedPost);
+        showToast(
+          'success',
+          res.mode === 'updated'
+            ? `Postingan Blogger ID ${res.id} diperbarui di URL yang sama.`
+            : `Postingan baru diterbitkan ke Blogger (ID ${res.id}).`
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Gagal sinkronisasi ke Blogger API v3.';
+        showToast('error', msg);
+      } finally {
+        setIsPublishingBlogger(false);
+      }
+    },
+    [bloggerAccessToken, handleSavePost, settings.bloggerBlogId, showToast]
+  );
+
+  // Read-only paginated Blogger batch scanner (5 articles/page)
+  const handleScanBloggerBatch = useCallback(
+    async (loadNextPage: boolean) => {
+      if (!bloggerAccessToken) {
+        setCmsTab('settings');
+        showToast('error', 'Silakan login Google Blogger terlebih dahulu untuk memindai postingan.');
+        return;
+      }
+      setBloggerScanError(null);
+      setIsScanningBloggerBatch(true);
+      try {
+        const batch = await fetchBloggerPostsBatch({
+          blogId: settings.bloggerBlogId,
+          accessToken: bloggerAccessToken,
+          pageToken: loadNextPage ? bloggerBatchNextToken : undefined,
+          maxResults: 5,
+        });
+        const auditedItems: ScannedBloggerPostItem[] = batch.items.map((item) => ({
+          bloggerPostId: item.id,
+          title: item.title,
+          url: item.url,
+          published: item.published,
+          updated: item.updated,
+          labels: item.labels,
+          contentHtml: item.content,
+          report: auditRawBloggerPostHtml({
+            id: item.id,
+            title: item.title,
+            url: item.url,
+            labels: item.labels,
+            contentHtml: item.content,
+          }),
+          aiAudited: false,
+        }));
+
+        setScannedBloggerPosts((prev) =>
+          loadNextPage
+            ? [
+                ...prev,
+                ...auditedItems.filter(
+                  (a) => !prev.some((existing) => existing.bloggerPostId === a.bloggerPostId)
+                ),
+              ]
+            : auditedItems
+        );
+        setBloggerBatchNextToken(batch.nextPageToken);
+        showToast(
+          'success',
+          `${auditedItems.length} postingan Blogger berhasil dipindai dalam mode aman baca-saja.`
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Gagal memindai batch postingan Blogger.';
+        setBloggerScanError(msg);
+        showToast('error', msg);
+      } finally {
+        setIsScanningBloggerBatch(false);
+      }
+    },
+    [bloggerAccessToken, bloggerBatchNextToken, settings.bloggerBlogId, showToast]
+  );
+
+  // Server QA Audit (Structured CMS Post)
+  const handleRunAuditQa = useCallback(
+    async (
+      postData: ErlanggaCmsPost
+    ): Promise<{
+      overallSummary: string;
+      completedRubrics: number;
+      totalRubrics: number;
+      report?: ProBloggerAuditReport;
+      auditNotes: ErlanggaAuditNote[];
+    }> => {
+      const resp = await fetch('/api/cms/audit-qa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ postData }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        overallSummary?: string;
+        completedRubrics?: number;
+        totalRubrics?: number;
+        report?: ProBloggerAuditReport;
+        auditNotes?: ErlanggaAuditNote[];
+        error?: string;
+      };
+      if (!resp.ok) {
+        throw new Error(data.error || `Gagal menjalankan Audit QA AI (HTTP ${resp.status}).`);
+      }
+      return {
+        overallSummary: data.overallSummary || 'Audit selesai.',
+        completedRubrics: Number(data.completedRubrics || 0),
+        totalRubrics: Number(data.totalRubrics || 0),
+        report: data.report,
+        auditNotes: Array.isArray(data.auditNotes) ? data.auditNotes : [],
+      };
+    },
+    []
+  );
+
+  // Server QA Audit (Read-Only Raw Blogger Post)
+  const handleRunRawBloggerAuditAi = useCallback(
+    async (
+      item: ScannedBloggerPostItem
+    ): Promise<{ overallSummary: string; report: ProBloggerAuditReport }> => {
+      const resp = await fetch('/api/cms/audit-qa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rawBloggerPost: {
+            id: item.bloggerPostId,
+            title: item.title,
+            url: item.url,
+            labels: item.labels,
+            contentHtml: item.contentHtml,
+          },
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        overallSummary?: string;
+        report?: ProBloggerAuditReport;
+        error?: string;
+      };
+      if (!resp.ok || !data.report) {
+        throw new Error(data.error || `Gagal menjalankan Audit AI artikel Blogger (HTTP ${resp.status}).`);
+      }
+
+      const updatedItem: ScannedBloggerPostItem = {
+        ...item,
+        report: {
+          ...data.report,
+          overallSummary: data.overallSummary || data.report.overallSummary,
+        },
+        aiSummary: data.overallSummary,
+        aiAudited: true,
+      };
+      setScannedBloggerPosts((prev) =>
+        prev.map((p) => (p.bloggerPostId === item.bloggerPostId ? updatedItem : p))
+      );
+      setInspectedBloggerPost(updatedItem);
+
+      return {
+        overallSummary: data.overallSummary || 'Audit selesai.',
+        report: updatedItem.report,
+      };
+    },
+    []
+  );
+
+  // Convert a scanned Blogger post into a local draft JSON without touching Blogger live
+  const handleImportScannedPostToStudio = useCallback(
+    async (item: ScannedBloggerPostItem, target: 'editor' | 'visuals' = 'editor') => {
+      const structResp = await fetch('/api/cms/structure-from-raw', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: item.title,
+          category: item.labels[0] || 'TJKT SMK',
+          rawContent: item.contentHtml,
+        }),
+      });
+      const structData = (await structResp.json().catch(() => ({}))) as {
+        structured?: Record<string, unknown>;
+        error?: string;
+      };
+      if (!structResp.ok || !structData.structured) {
+        throw new Error(structData.error || `Gagal menyusun rubrik JSON (HTTP ${structResp.status}).`);
+      }
+
+      const candidate = normalizeLoadedCmsPost({
+        id: `blogger-${item.bloggerPostId}`,
+        blogger_post_id: item.bloggerPostId,
+        blogger_url: item.url,
+        status: 'needs_sync',
+        updated_at: new Date().toISOString(),
+        ...structData.structured,
+        visual_assets: [],
+        catatan_audit_ai: [
+          ...item.report.groupedIssues.visualsAndMedia,
+          ...item.report.groupedIssues.contentAndSeo,
+          ...item.report.groupedIssues.curriculumAndQuiz,
+        ],
+      });
+
+      if (!candidate) {
+        throw new Error('Hasil konversi draf artikel Blogger tidak valid.');
+      }
+
+      await handleSavePost(candidate);
+      handleUpdateSettings({ ...settings, activePostId: candidate.id });
+      setInspectedBloggerPost(null);
+      setCmsTab(target);
+      showToast(
+        'success',
+        'Artikel disalin ke draf JSON lokal studio. Artikel asli di Blogger tetap aman hingga Anda menekan Update Blogger.'
+      );
+    },
+    [handleSavePost, handleUpdateSettings, settings, showToast]
+  );
+
+  // Server AI Targeted Edit
+  const handleTargetedEditAi = useCallback(
+    async (
+      postData: ErlanggaCmsPost,
+      instruction: string
+    ): Promise<{ updatedPost: ErlanggaCmsPost; changeSummary: string }> => {
+      const resp = await fetch('/api/cms/targeted-edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ postData, instruction }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        updatedPost?: ErlanggaCmsPost;
+        changeSummary?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.updatedPost) {
+        throw new Error(data.error || `Gagal menerapkan AI Targeted Edit (HTTP ${resp.status}).`);
+      }
+      const normalized = normalizeLoadedCmsPost(data.updatedPost) || data.updatedPost;
+      const liveReport = buildProBloggerAuditReport(normalized);
+      const syncedPost: ErlanggaCmsPost = {
+        ...normalized,
+        last_audit_score: liveReport.publicationScore,
+        last_audit_report: {
+          ...liveReport,
+          overallSummary: normalized.last_audit_report?.overallSummary,
+        },
+      };
+      handleChangeActivePost(syncedPost);
+      const fbUser = firebaseAuth.currentUser;
+      if (fbUser && fbUser.emailVerified) {
+        void saveChapterToFirestore({
+          uid: fbUser.uid,
+          email: fbUser.email || null,
+          post: syncedPost,
+        }).catch(() => undefined);
+      }
+      return {
+        updatedPost: syncedPost,
+        changeSummary: data.changeSummary || 'Revisi terarah diterapkan.',
+      };
+    },
+    [handleChangeActivePost]
+  );
+
+  // Server AI Optimize-to-100 (Text, SEO, Examples, Rubrics & Quizzes)
+  const handleOptimizeTo100Ai = useCallback(
+    async (
+      postData: ErlanggaCmsPost
+    ): Promise<{
+      updatedPost: ErlanggaCmsPost;
+      changeSummary: string;
+      remainingReport?: ProBloggerAuditReport;
+    }> => {
+      const resp = await fetch('/api/cms/optimize-to-100', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ postData }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        updatedPost?: ErlanggaCmsPost;
+        changeSummary?: string;
+        remainingReport?: ProBloggerAuditReport;
+        error?: string;
+      };
+      if (!resp.ok || !data.updatedPost) {
+        throw new Error(data.error || `Gagal mengoptimalkan artikel via AI (HTTP ${resp.status}).`);
+      }
+      const normalized = normalizeLoadedCmsPost(data.updatedPost) || data.updatedPost;
+      const liveReport = buildProBloggerAuditReport(normalized);
+      const syncedPost: ErlanggaCmsPost = {
+        ...normalized,
+        last_audit_score: liveReport.publicationScore,
+        last_audit_report: {
+          ...liveReport,
+          overallSummary: normalized.last_audit_report?.overallSummary,
+        },
+        status: normalized.blogger_post_id ? 'needs_sync' : normalized.status,
+        updated_at: new Date().toISOString(),
+      };
+      handleChangeActivePost(syncedPost);
+      const fbUser = firebaseAuth.currentUser;
+      if (fbUser && fbUser.emailVerified) {
+        void saveChapterToFirestore({
+          uid: fbUser.uid,
+          email: fbUser.email || null,
+          post: syncedPost,
+        }).catch(() => undefined);
+      }
+      return {
+        updatedPost: syncedPost,
+        changeSummary: data.changeSummary || 'Optimasi skor 100 selesai diterapkan.',
+        remainingReport: liveReport,
+      };
+    },
+    [handleChangeActivePost]
+  );
+
+  // Auto-generate Hero/Inline SVG diagram via AI Arsitek SVG for QA Score 100
+  const handleAutoGenerateSvgAsset = useCallback(
+    async (
+      postData: ErlanggaCmsPost,
+      params: {
+        placement: 'hero' | 'inline';
+        targetSubKode: string;
+        title: string;
+        content: string;
+      }
+    ): Promise<ErlanggaCmsPost> => {
+      const resp = await fetch('/api/svg-theory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: params.title,
+          category: postData.meta.mapel,
+          diagramStyle: 'auto',
+          content: params.content.slice(0, 3000),
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        svg?: string;
+        caption?: string;
+        conceptSummary?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.svg) {
+        throw new Error(data.error || `Gagal membuat diagram SVG otomatis (HTTP ${resp.status}).`);
+      }
+
+      const cleanSvg = sanitizeTheorySvg(data.svg).svg;
+      const newAsset: ErlanggaVisualAsset = {
+        id: `vis-svg-auto-${params.targetSubKode}-${Date.now()}`,
+        placement: params.placement,
+        target_sub_kode: params.placement === 'hero' ? 'hero' : params.targetSubKode,
+        type: 'SVG',
+        judul: params.title,
+        caption: data.caption || data.conceptSummary || `Diagram visual untuk ${params.title}.`,
+        svg_code: cleanSvg,
+        token_cost: 0,
+        consistency_note:
+          params.placement === 'hero'
+            ? 'Diagram SVG Hero otomatis dari Audit QA Skor 100 (0 token gambar).'
+            : `Diagram SVG Sub-Bab ${params.targetSubKode} otomatis dari Audit QA Skor 100 (0 token gambar).`,
+      };
+
+      const nextAssets =
+        params.placement === 'hero'
+          ? [newAsset, ...postData.visual_assets.filter((v) => v.placement !== 'hero')]
+          : [
+              ...postData.visual_assets.filter(
+                (v) =>
+                  !(
+                    v.placement === 'inline' &&
+                    String(v.target_sub_kode || '').toUpperCase() ===
+                      params.targetSubKode.toUpperCase() &&
+                    v.type === 'SVG'
+                  )
+              ),
+              newAsset,
+            ];
+
+      const draftPost: ErlanggaCmsPost = {
+        ...postData,
+        visual_assets: nextAssets,
+        status: postData.blogger_post_id ? 'needs_sync' : postData.status,
+        updated_at: new Date().toISOString(),
+      };
+      const liveReport = buildProBloggerAuditReport(draftPost);
+      const nextPost: ErlanggaCmsPost = {
+        ...draftPost,
+        last_audit_score: liveReport.publicationScore,
+        last_audit_report: {
+          ...liveReport,
+          overallSummary: postData.last_audit_report?.overallSummary,
+        },
+      };
+      handleChangeActivePost(nextPost);
+      const fbUser = firebaseAuth.currentUser;
+      if (fbUser && fbUser.emailVerified) {
+        void saveChapterToFirestore({
+          uid: fbUser.uid,
+          email: fbUser.email || null,
+          post: nextPost,
+        }).catch(() => undefined);
+      }
+      return nextPost;
+    },
+    [handleChangeActivePost]
+  );
+
+  // Dynamic AI Bank Soal Generator + Safe Chapter Sync
+  const handleGenerateBankSoal = useCallback(
+    async (
+      payload: GenerateBankSoalPayload
+    ): Promise<{ ulanganAkhir: ErlanggaUlanganAkhir; ringkasanCakupan: string; modelUsed: string }> => {
+      const resp = await fetch('/api/cms/generate-bank-soal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ulanganAkhir?: ErlanggaUlanganAkhir;
+        ringkasanCakupan?: string;
+        modelUsed?: string;
+        error?: string;
+      };
+      if (!resp.ok || !data.ulanganAkhir) {
+        throw new Error(data.error || `Gagal menyusun bank soal otomatis (HTTP ${resp.status}).`);
+      }
+      showToast('success', 'Bank soal dinamis (10 PG, 5 Esai, 2 Proyek) berhasil disusun.');
+      return {
+        ulanganAkhir: data.ulanganAkhir,
+        ringkasanCakupan: data.ringkasanCakupan || '',
+        modelUsed: data.modelUsed || 'gemini-4-hydrogen',
+      };
+    },
+    [showToast]
+  );
+
+  const handleApplyUlanganAkhir = useCallback(
+    async (nextUlanganAkhir: ErlanggaUlanganAkhir, options?: { saveToDatabase?: boolean }) => {
+      if (!activePost) return;
+      const updatedPost = applyBankSoalToPost(activePost, nextUlanganAkhir);
+      if (options?.saveToDatabase) {
+        await handleSavePost(updatedPost);
+      } else {
+        handleChangeActivePost(updatedPost);
+        showToast(
+          'success',
+          `Ulangan Akhir pada ${updatedPost.meta.nomor_bab} diperbarui tanpa mengubah identitas bab, pendahuluan, atau sub-bab.`
+        );
+      }
+    },
+    [activePost, handleChangeActivePost, handleSavePost, showToast]
+  );
+
+  // Firebase Auth Sign-In / Sign-Out
+  const handleFirebaseSignIn = useCallback(async () => {
+    try {
+      const user = await signInWithGoogleFirebase();
+      showToast('success', `Masuk Firebase sebagai ${user.email || user.uid}.`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal masuk ke akun Google Firebase.';
+      showToast('error', msg);
+    }
+  }, [showToast]);
+
+  const handleFirebaseSignOut = useCallback(async () => {
+    await signOutFirebase();
+    setAgentHistoryLogs([]);
+    setFirestoreQuestions([]);
+    showToast('success', 'Keluar dari sesi Firebase Firestore. Cache lokal tetap aktif.');
+  }, [showToast]);
+
+  // 12-Slot API Key Pool Management
+  const handleTestAllKeys = useCallback(async () => {
+    setIsTestingKeys(true);
+    try {
+      const resp = await fetch('/api/ai/keys/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ disabledKeySlots: settings.disabledKeySlots || [] }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { slots?: ApiKeySlotMetadata[] };
+      if (!resp.ok || !Array.isArray(data.slots)) {
+        throw new Error('Gagal menguji slot API key.');
+      }
+      setKeyPoolSlots(data.slots);
+      const user = firebaseAuth.currentUser;
+      if (user && user.emailVerified) {
+        await saveCmsSettingsToFirestore({
+          uid: user.uid,
+          settings,
+          keyPoolMetadata: data.slots,
+        }).catch(() => undefined);
+      }
+      const activeCount = data.slots.filter((s) => s.status === 'active').length;
+      const configuredCount = data.slots.filter((s) => s.configuredOnServer).length;
+      showToast('success', `Uji ${data.slots.length} slot kunci selesai: ${activeCount} dari ${configuredCount} kunci aktif merespons.`);
+    } catch (err: unknown) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal menguji semua kunci API.');
+    } finally {
+      setIsTestingKeys(false);
+    }
+  }, [settings, showToast]);
+
+  const handleToggleKeySlotEnabled = useCallback(
+    (slotId: string) => {
+      const currentDisabled = new Set(settings.disabledKeySlots || []);
+      if (currentDisabled.has(slotId)) {
+        currentDisabled.delete(slotId);
+      } else {
+        currentDisabled.add(slotId);
+      }
+      const nextDisabled = Array.from(currentDisabled);
+      const nextSettings: CmsConnectionSettings = {
+        ...settings,
+        disabledKeySlots: nextDisabled,
+      };
+      handleUpdateSettings(nextSettings);
+      void refreshKeyPoolStatus(nextDisabled);
+    },
+    [handleUpdateSettings, refreshKeyPoolStatus, settings]
+  );
+
+  const handleStopOrchestratorCommand = useCallback(() => {
+    orchestratorAbortRef.current?.abort();
+  }, []);
+
+  // Kepala Agen AI CMS (Master Orchestrator) Execution + Live NDJSON Stream + Firestore Persistence
+  const handleRunOrchestratorCommand = useCallback(
+    async (command: string) => {
+      orchestratorAbortRef.current?.abort();
+      const abortController = new AbortController();
+      orchestratorAbortRef.current = abortController;
+
+      setIsOrchestrating(true);
+      setOrchestratorSummary(null);
+      setOrchestratorUpdatedIds([]);
+      setOrchestratorRetryQueue([]);
+      setAgentLiveLogs([]);
+
+      try {
+        const resp = await fetch('/api/agent/orchestrate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: abortController.signal,
+          body: JSON.stringify({
+            command,
+            posts,
+            activePostId: activePost?.id,
+            disabledKeySlots: settings.disabledKeySlots || [],
+            allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+          }),
+        });
+
+        if (!resp.ok || !resp.body) {
+          const errPayload = (await resp.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errPayload.error || `Gagal menjalankan Kepala Agen (HTTP ${resp.status}).`);
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        const currentUser = firebaseAuth.currentUser;
+
+        const processLine = async (line: string) => {
+          const clean = line.trim();
+          if (!clean) return;
+          const evt = JSON.parse(clean) as {
+            type: string;
+            summary?: string;
+            log?: AgentDelegationLog;
+            post?: ErlanggaCmsPost;
+            sourceModel?: string;
+            retryQueue?: OrchestratorRetryItem[];
+            message?: string;
+          };
+
+          if (evt.type === 'log' && evt.log) {
+            const logItem = evt.log;
+            setAgentLiveLogs((prev) => [logItem, ...prev.slice(0, 149)]);
+            if (currentUser && currentUser.emailVerified && logItem.status !== 'running') {
+              void appendAgentLogToFirestore(currentUser.uid, logItem).catch(() => undefined);
+            }
+          } else if (evt.type === 'retry_queue' && Array.isArray(evt.retryQueue)) {
+            setOrchestratorRetryQueue(evt.retryQueue);
+          } else if (evt.type === 'post_updated' && evt.post) {
+            const normalized = normalizeLoadedCmsPost(evt.post) || evt.post;
+            setPosts((prev) => {
+              const exists = prev.some((p) => p.id === normalized.id);
+              const next = exists
+                ? prev.map((p) => (p.id === normalized.id ? normalized : p))
+                : [normalized, ...prev];
+              saveLocalCmsPosts(next);
+              return next;
+            });
+            setOrchestratorUpdatedIds((prev) =>
+              prev.includes(normalized.id) ? prev : [...prev, normalized.id]
+            );
+            if (currentUser && currentUser.emailVerified) {
+              await saveChapterToFirestore({
+                uid: currentUser.uid,
+                email: currentUser.email || null,
+                post: normalized,
+                sourceModel: evt.sourceModel,
+              }).catch(() => undefined);
+            }
+          } else if (evt.type === 'done') {
+            if (Array.isArray(evt.retryQueue)) {
+              setOrchestratorRetryQueue(evt.retryQueue);
+            }
+            setOrchestratorSummary(evt.summary || 'Eksekusi Kepala Agen selesai.');
+          } else if (evt.type === 'error' && evt.message) {
+            throw new Error(evt.message);
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            await processLine(line);
+          }
+        }
+        if (buffer.trim()) {
+          await processLine(buffer);
+        }
+
+        void refreshKeyPoolStatus();
+        showToast('success', 'Kepala Agen AI CMS selesai mengeksekusi delegasi multi-agen.');
+      } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setOrchestratorSummary(
+            'Eksekusi dihentikan pengguna. Seluruh bab yang sudah selesai tetap tersimpan aman di studio & Firestore.'
+          );
+          showToast('success', 'Eksekusi Kepala Agen dihentikan dengan aman.');
+          return;
+        }
+        const msg = err instanceof Error ? err.message : 'Kepala Agen AI CMS gagal mengeksekusi perintah.';
+        showToast('error', msg);
+        throw err;
+      } finally {
+        orchestratorAbortRef.current = null;
+        setIsOrchestrating(false);
+      }
+    },
+    [activePost?.id, posts, refreshKeyPoolStatus, settings, showToast]
+  );
+
+  // Legacy Theme XML Handlers
   const handleDownloadXml = () => {
     const blob = new Blob([BLOGGER_FULL_XML], { type: 'application/xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -53,148 +1489,282 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-['Plus_Jakarta_Sans',sans-serif]">
-      
       {/* ========================================================
           TOP STUDIO CONTROL HEADER
           ======================================================== */}
-      <header className="border-b border-slate-800 bg-slate-900/90 backdrop-blur-md sticky top-0 z-50">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
-          
-          {/* Studio Brand */}
+      <header className="border-b border-slate-800 bg-slate-900/95 backdrop-blur-md sticky top-0 z-40">
+        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          {/* Brand Title + Suite Mode Switcher */}
           <div className="flex items-center gap-3">
-            <FuturisticLogoS className="w-10 h-10" />
+            <FuturisticLogoS className="w-9 h-9 shrink-0" />
             <div>
-              <div className="flex items-center gap-2">
-                <h1 className="font-extrabold text-base tracking-tight text-white">SIMONMURD.COM</h1>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30">
-                  Bento Ops v4.0
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-display font-extrabold text-sm sm:text-base tracking-tight text-white">
+                  Simonmurd AI CMS
+                </h1>
+                <span className="text-[11px] font-medium text-cyan-400">
+                  Blogger Sync Studio
                 </span>
               </div>
-              <p className="text-xs text-slate-400">
-                Tema Blogger Bento Tech Hub, Network Ops &amp; Kurikulum TJKT
+              <p className="text-[11px] text-slate-400">
+                JSON Modul Simonmurd · Google Sheets &amp; Drive · Blogger API v3 · Tema XML Simonmurd
               </p>
             </div>
           </div>
 
-          {/* Main Workspace Navigation Tabs */}
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
+          {/* Primary Suite Switcher */}
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
             <button
-              onClick={() => setActiveTab('preview')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                activeTab === 'preview'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-900'
+              type="button"
+              onClick={() => setStudioSuite('cms')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                studioSuite === 'cms'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Eye className="w-4 h-4" />
-              Live Preview
+              CMS &amp; Blogger Sync
             </button>
             <button
-              onClick={() => setActiveTab('covers')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                activeTab === 'covers'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-900'
+              type="button"
+              onClick={() => setStudioSuite('theme')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                studioSuite === 'theme'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
-              <LayoutGrid className="w-4 h-4" />
-              {TKJ_COVER_COMBINATIONS.length} Cover TKJ
-            </button>
-            <button
-              onClick={() => setActiveTab('svg-ai')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                activeTab === 'svg-ai'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-900'
-              }`}
-            >
-              <Wand2 className="w-4 h-4 text-cyan-300" />
-              SVG AI Teori
-            </button>
-            <button
-              onClick={() => setActiveTab('code')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                activeTab === 'code'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-900'
-              }`}
-            >
-              <Code2 className="w-4 h-4" />
-              Kode XML &amp; Widget
-            </button>
-            <button
-              onClick={() => setActiveTab('audit')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                activeTab === 'audit'
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-900'
-              }`}
-            >
-              <Gauge className="w-4 h-4" />
-              Audit SEO &amp; Performa
+              Tema XML &amp; SVG Lab
             </button>
           </div>
 
-          {/* Quick Actions */}
+          {/* Quick Actions (XML Template preserved) */}
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={() => setIsGuideOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors"
             >
               <HelpCircle className="w-3.5 h-3.5 text-blue-400" />
               <span className="hidden sm:inline">Cara Pasang</span>
             </button>
 
             <button
+              type="button"
               onClick={handleQuickCopy}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors"
             >
-              {copiedQuick ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedQuick ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
               <span className="hidden sm:inline">{copiedQuick ? 'Tersalin' : 'Salin XML'}</span>
             </button>
 
             <button
+              type="button"
               onClick={handleDownloadXml}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white text-xs font-bold shadow-md shadow-blue-500/25 transition-all"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Unduh .XML</span>
+              <span className="hidden sm:inline">Unduh .XML</span>
             </button>
           </div>
-
         </div>
 
-        {/* Sub-bar for Preview Mode Controls (Device switcher, Theme switcher) */}
-        {activeTab === 'preview' && (
-          <div className="border-t border-slate-800/80 bg-slate-950/60 px-4 py-2">
+        {/* Navigation Sub-bar */}
+        <div className="border-t border-slate-800/80 bg-slate-950/75 px-4 py-2">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            {studioSuite === 'cms' ? (
+              <nav aria-label="Navigasi CMS Simonmurd" className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setCmsTab('database')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    cmsTab === 'database'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  Database Postingan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCmsTab('editor')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    cmsTab === 'editor'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <FileEdit className="w-3.5 h-3.5" />
+                  Editor Terstruktur &amp; Preview Blogger
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCmsTab('visuals')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    cmsTab === 'visuals'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  Studio Visual &amp; Gambar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCmsTab('qa')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    cmsTab === 'qa'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  AI QA Auditor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCmsTab('agent')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    cmsTab === 'agent'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <Bot className="w-3.5 h-3.5 text-cyan-300" />
+                  Kepala Agen AI CMS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCmsTab('settings')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    cmsTab === 'settings'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  Bank Soal &amp; Pengaturan Koneksi
+                </button>
+              </nav>
+            ) : (
+              <nav aria-label="Navigasi Tema XML dan SVG" className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setThemeTab('preview')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    themeTab === 'preview'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  Live Preview
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setThemeTab('covers')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    themeTab === 'covers'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  {TKJ_COVER_COMBINATIONS.length} Cover TKJ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setThemeTab('svg-ai')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    themeTab === 'svg-ai'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-cyan-300" />
+                  SVG AI Teori
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setThemeTab('code')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    themeTab === 'code'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <Code2 className="w-3.5 h-3.5" />
+                  Kode XML &amp; Widget
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setThemeTab('audit')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    themeTab === 'audit'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-900'
+                  }`}
+                >
+                  <Gauge className="w-3.5 h-3.5" />
+                  Audit SEO &amp; Performa
+                </button>
+              </nav>
+            )}
+
+            {studioSuite === 'cms' && activePost && (
+              <div className="hidden xl:flex items-center gap-2 text-[11px] text-slate-400 truncate max-w-xs">
+                <span>Aktif:</span>
+                <strong className="text-slate-200 truncate">
+                  {activePost.meta.nomor_bab} · {activePost.meta.judul_bab}
+                </strong>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Sub-bar for Theme Live Preview Device/Mode controls */}
+        {studioSuite === 'theme' && themeTab === 'preview' && (
+          <div className="border-t border-slate-800/70 bg-slate-950/90 px-4 py-2">
             <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
-              
-              {/* Device Selector */}
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-400 font-semibold mr-1">Simulasi Perangkat:</span>
                 <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5">
                   <button
+                    type="button"
                     onClick={() => setDeviceMode('mobile')}
                     className={`flex items-center gap-1 px-2.5 py-1 rounded-md transition-colors ${
-                      deviceMode === 'mobile' ? 'bg-blue-600 text-white font-bold' : 'text-slate-400 hover:text-white'
+                      deviceMode === 'mobile'
+                        ? 'bg-blue-600 text-white font-bold'
+                        : 'text-slate-400 hover:text-white'
                     }`}
                   >
                     <Smartphone className="w-3.5 h-3.5" />
                     Ponsel (390px)
                   </button>
                   <button
+                    type="button"
                     onClick={() => setDeviceMode('tablet')}
                     className={`flex items-center gap-1 px-2.5 py-1 rounded-md transition-colors ${
-                      deviceMode === 'tablet' ? 'bg-blue-600 text-white font-bold' : 'text-slate-400 hover:text-white'
+                      deviceMode === 'tablet'
+                        ? 'bg-blue-600 text-white font-bold'
+                        : 'text-slate-400 hover:text-white'
                     }`}
                   >
                     <Tablet className="w-3.5 h-3.5" />
                     Tablet (768px)
                   </button>
                   <button
+                    type="button"
                     onClick={() => setDeviceMode('desktop')}
                     className={`flex items-center gap-1 px-2.5 py-1 rounded-md transition-colors ${
-                      deviceMode === 'desktop' ? 'bg-blue-600 text-white font-bold' : 'text-slate-400 hover:text-white'
+                      deviceMode === 'desktop'
+                        ? 'bg-blue-600 text-white font-bold'
+                        : 'text-slate-400 hover:text-white'
                     }`}
                   >
                     <Monitor className="w-3.5 h-3.5" />
@@ -203,10 +1773,10 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Theme Mode Toggle (Light/Dark inside preview) */}
               <div className="flex items-center gap-2">
                 <span className="text-slate-400">Tampilan Tema Blog:</span>
                 <button
+                  type="button"
                   onClick={() => setDarkModePreview(!darkModePreview)}
                   className="flex items-center gap-1.5 px-3 py-1 rounded-lg border border-slate-800 bg-slate-900 text-slate-300 hover:text-white transition-colors"
                 >
@@ -223,7 +1793,6 @@ export default function App() {
                   )}
                 </button>
               </div>
-
             </div>
           </div>
         )}
@@ -232,99 +1801,270 @@ export default function App() {
       {/* ========================================================
           WORKSPACE CONTENT AREA
           ======================================================== */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6">
-        
-        {/* TAB 1: LIVE PREVIEW */}
-        {activeTab === 'preview' && (
-          <div className="flex justify-center w-full">
-            {deviceMode === 'mobile' ? (
-              /* Realistic Smartphone Shell */
-              <div className="w-[390px] max-w-full my-4 rounded-[42px] border-[10px] border-slate-800 shadow-2xl bg-black overflow-hidden ring-1 ring-slate-700/50">
-                {/* Phone Speaker & Camera Notch */}
-                <div className="h-6 bg-slate-950 flex items-center justify-center relative">
-                  <div className="w-20 h-4 bg-slate-900 rounded-full flex items-center justify-center">
-                    <div className="w-2.5 h-2.5 rounded-full bg-slate-950" />
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-4">
+        {toast && (
+          <div
+            role="status"
+            className={`rounded-xl border px-4 py-3 text-xs flex items-center justify-between gap-3 ${
+              toast.kind === 'error'
+                ? 'border-rose-800/70 bg-rose-950/60 text-rose-200'
+                : 'border-emerald-800/70 bg-emerald-950/50 text-emerald-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {toast.kind === 'error' ? (
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <span>{toast.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="p-1 rounded hover:bg-slate-900/50"
+              aria-label="Tutup notifikasi"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* SUITE 1: SIMONMURD AI CMS (5 MODULE TABS) */}
+        {studioSuite === 'cms' && activePost && (
+          <>
+            {cmsTab === 'database' && (
+              <CmsDatabaseTab
+                posts={posts}
+                activePostId={activePost.id}
+                settings={settings}
+                isSyncingSheets={isSyncingSheets}
+                sheetsSyncMessage={sheetsSyncMessage}
+                bloggerConnected={Boolean(bloggerAccessToken)}
+                scannedBloggerPosts={scannedBloggerPosts}
+                bloggerBatchNextToken={bloggerBatchNextToken}
+                isScanningBloggerBatch={isScanningBloggerBatch}
+                bloggerScanError={bloggerScanError}
+                onSelectPost={handleSelectPost}
+                onOpenEditor={(postId) => {
+                  handleSelectPost(postId);
+                  setInspectedBloggerPost(null);
+                  setCmsTab('editor');
+                }}
+                onOpenQaAuditor={(postId) => {
+                  handleSelectPost(postId);
+                  setInspectedBloggerPost(null);
+                  setCmsTab('qa');
+                }}
+                onCreateBlankPost={handleCreateBlankPost}
+                onImportFromBloggerUrl={handleImportFromBloggerUrl}
+                onDeletePost={handleDeletePost}
+                onSyncFromSheets={handleSyncFromSheets}
+                onPushPostToSheets={handleSavePost}
+                onPublishToBlogger={handlePublishToBlogger}
+                onOpenSettings={() => setCmsTab('settings')}
+                onScanBloggerBatch={handleScanBloggerBatch}
+                onInspectScannedBloggerPost={(item) => {
+                  setInspectedBloggerPost(item);
+                  setCmsTab('qa');
+                }}
+                onImportScannedPostToStudio={handleImportScannedPostToStudio}
+                onGenerateFaseFChapterAi={handleGenerateFaseFChapterAi}
+                onCreateFaseFDraft={handleCreateFaseFDraft}
+                firebaseStatus={firebaseStatus}
+                questionBankCount={firestoreQuestions.length}
+                onFirebaseSignIn={handleFirebaseSignIn}
+              />
+            )}
+
+            {cmsTab === 'editor' && (
+              <CmsStructuredEditorTab
+                post={activePost}
+                isPublishing={isPublishingBlogger}
+                suggestedAiPrompt={editorSuggestedPrompt}
+                onConsumeSuggestedPrompt={() => setEditorSuggestedPrompt(null)}
+                onChangePost={handleChangeActivePost}
+                onSavePost={handleSavePost}
+                onPublishToBlogger={handlePublishToBlogger}
+                onTargetedEditAi={handleTargetedEditAi}
+                onGenerateBankSoal={handleGenerateBankSoal}
+                onOpenBankSoal={() => setCmsTab('settings')}
+              />
+            )}
+
+            {cmsTab === 'visuals' && (
+              <CmsVisualStudioTab
+                post={activePost}
+                settings={settings}
+                initialHandoff={visualHandoff}
+                onConsumeHandoff={() => setVisualHandoff(null)}
+                onChangePost={handleChangeActivePost}
+                onSavePost={handleSavePost}
+                onOpenSettings={() => setCmsTab('settings')}
+              />
+            )}
+
+            {cmsTab === 'qa' && (
+              <CmsQaAuditorTab
+                post={activePost}
+                inspectedBloggerPost={inspectedBloggerPost}
+                isPublishing={isPublishingBlogger}
+                onClearInspectedBloggerPost={() => setInspectedBloggerPost(null)}
+                onChangePost={handleChangeActivePost}
+                onSavePost={handleSavePost}
+                onPublishToBlogger={handlePublishToBlogger}
+                onRunAuditQa={handleRunAuditQa}
+                onRunRawBloggerAuditAi={handleRunRawBloggerAuditAi}
+                onTargetedEditAi={handleTargetedEditAi}
+                onOptimizeTo100Ai={handleOptimizeTo100Ai}
+                onAutoGenerateSvgAsset={handleAutoGenerateSvgAsset}
+                onSendToVisualStudio={(handoff) => {
+                  setVisualHandoff(handoff);
+                  setCmsTab('visuals');
+                }}
+                onSendToStructuredEditor={(prompt) => {
+                  if (prompt) setEditorSuggestedPrompt(prompt);
+                  setCmsTab('editor');
+                }}
+                onImportScannedPostToDraft={(item) => handleImportScannedPostToStudio(item, 'editor')}
+              />
+            )}
+
+            {cmsTab === 'agent' && (
+              <CmsOrchestratorTab
+                posts={posts}
+                activePost={activePost}
+                settings={settings}
+                firebaseStatus={firebaseStatus}
+                keyPoolSlots={keyPoolSlots}
+                liveLogs={agentLiveLogs}
+                historyLogs={agentHistoryLogs}
+                isRunning={isOrchestrating}
+                runSummary={orchestratorSummary}
+                updatedChapterIds={orchestratorUpdatedIds}
+                retryQueue={orchestratorRetryQueue}
+                onRunCommand={handleRunOrchestratorCommand}
+                onStopCommand={handleStopOrchestratorCommand}
+                onToggleCrossProviderFailover={() =>
+                  handleUpdateSettings({
+                    ...settings,
+                    allowCrossProviderFailover: settings.allowCrossProviderFailover === false,
+                  })
+                }
+                onOpenChapterEditor={(postId) => {
+                  handleSelectPost(postId);
+                  setCmsTab('editor');
+                }}
+                onOpenChapterQa={(postId) => {
+                  handleSelectPost(postId);
+                  setCmsTab('qa');
+                }}
+                onOpenKeySettings={() => setCmsTab('settings')}
+              />
+            )}
+
+            {cmsTab === 'settings' && (
+              <CmsBankAndSettingsTab
+                post={activePost}
+                settings={settings}
+                geminiConfigured={geminiConfigured}
+                oauthToken={bloggerAccessToken}
+                oauthBlogs={oauthBlogs}
+                isAuthenticatingOAuth={isAuthenticatingOAuth}
+                oauthError={oauthError}
+                isSyncingSheets={isSyncingSheets}
+                onUpdateSettings={handleUpdateSettings}
+                onGoogleSignIn={handleGoogleSignIn}
+                onGoogleSignOut={handleGoogleSignOut}
+                onSyncSheets={handleSyncFromSheets}
+                onGenerateBankSoal={handleGenerateBankSoal}
+                onApplyUlanganAkhir={handleApplyUlanganAkhir}
+                firebaseStatus={firebaseStatus}
+                onFirebaseSignIn={handleFirebaseSignIn}
+                onFirebaseSignOut={handleFirebaseSignOut}
+                keyPoolSlots={keyPoolSlots}
+                isTestingKeys={isTestingKeys}
+                onTestAllKeys={handleTestAllKeys}
+                onRefreshKeyPoolStatus={async () => {
+                  await refreshKeyPoolStatus();
+                }}
+                onToggleKeySlotEnabled={handleToggleKeySlotEnabled}
+              />
+            )}
+          </>
+        )}
+
+        {/* SUITE 2: EXISTING THEME XML, COVER TKJ, SEO AUDIT & SVG AI LAB */}
+        {studioSuite === 'theme' && (
+          <>
+            {themeTab === 'preview' && (
+              <div className="flex justify-center w-full">
+                {deviceMode === 'mobile' ? (
+                  <div className="w-[390px] max-w-full my-4 rounded-[42px] border-[10px] border-slate-800 shadow-2xl bg-black overflow-hidden ring-1 ring-slate-700/50">
+                    <div className="h-6 bg-slate-950 flex items-center justify-center relative">
+                      <div className="w-20 h-4 bg-slate-900 rounded-full flex items-center justify-center">
+                        <div className="w-2.5 h-2.5 rounded-full bg-slate-950" />
+                      </div>
+                    </div>
+                    <div className="relative h-[740px] [transform:translateZ(0)] overflow-hidden">
+                      <div className="h-full overflow-y-auto">
+                        <BlogPreview deviceMode="mobile" darkMode={darkModePreview} />
+                      </div>
+                    </div>
+                    <div className="h-4 bg-slate-950 flex items-center justify-center">
+                      <div className="w-28 h-1 bg-slate-700 rounded-full" />
+                    </div>
                   </div>
-                </div>
-                {/* Screen Scroll Area (transform isolates position:fixed inside bezel) */}
-                <div className="relative h-[740px] [transform:translateZ(0)] overflow-hidden">
-                  <div className="h-full overflow-y-auto">
-                    <BlogPreview deviceMode="mobile" darkMode={darkModePreview} />
+                ) : deviceMode === 'tablet' ? (
+                  <div className="w-[768px] max-w-full my-4 rounded-[28px] border-[12px] border-slate-800 shadow-2xl bg-black overflow-hidden ring-1 ring-slate-700/50">
+                    <div className="relative h-[780px] [transform:translateZ(0)] overflow-hidden">
+                      <div className="h-full overflow-y-auto">
+                        <BlogPreview deviceMode="tablet" darkMode={darkModePreview} />
+                      </div>
+                    </div>
                   </div>
-                </div>
-                {/* Phone Bottom Home Bar */}
-                <div className="h-4 bg-slate-950 flex items-center justify-center">
-                  <div className="w-28 h-1 bg-slate-700 rounded-full" />
-                </div>
-              </div>
-            ) : deviceMode === 'tablet' ? (
-              /* Realistic Tablet Shell */
-              <div className="w-[768px] max-w-full my-4 rounded-[28px] border-[12px] border-slate-800 shadow-2xl bg-black overflow-hidden ring-1 ring-slate-700/50">
-                <div className="relative h-[780px] [transform:translateZ(0)] overflow-hidden">
-                  <div className="h-full overflow-y-auto">
-                    <BlogPreview deviceMode="tablet" darkMode={darkModePreview} />
+                ) : (
+                  <div className="w-full rounded-2xl border border-slate-800 shadow-2xl overflow-hidden bg-slate-900">
+                    <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
+                      <div className="flex items-center gap-2">
+                        <span className="w-3 h-3 rounded-full bg-red-500/80 inline-block" />
+                        <span className="w-3 h-3 rounded-full bg-amber-500/80 inline-block" />
+                        <span className="w-3 h-3 rounded-full bg-emerald-500/80 inline-block" />
+                      </div>
+                      <div className="flex items-center gap-1.5 px-4 py-1 rounded-md bg-slate-900 text-slate-300 font-mono text-[11px] border border-slate-800">
+                        <span className="text-emerald-400">https://</span>www.simonmurd.com
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-medium">Blogger Engine v3.0</div>
+                    </div>
+                    <BlogPreview deviceMode="desktop" darkMode={darkModePreview} />
                   </div>
-                </div>
-              </div>
-            ) : (
-              /* Full Responsive Desktop Screen */
-              <div className="w-full rounded-2xl border border-slate-800 shadow-2xl overflow-hidden bg-slate-900">
-                {/* Mock Browser Top Bar */}
-                <div className="px-4 py-2.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
-                  <div className="flex items-center gap-2">
-                    <span className="w-3 h-3 rounded-full bg-red-500/80 inline-block" />
-                    <span className="w-3 h-3 rounded-full bg-amber-500/80 inline-block" />
-                    <span className="w-3 h-3 rounded-full bg-emerald-500/80 inline-block" />
-                  </div>
-                  <div className="flex items-center gap-1.5 px-4 py-1 rounded-md bg-slate-900 text-slate-300 font-mono text-[11px] border border-slate-800">
-                    <span className="text-emerald-400">https://</span>www.simonmurd.com
-                  </div>
-                  <div className="text-[11px] text-slate-500 font-medium">Blogger Engine v3.0</div>
-                </div>
-                {/* Render Full Desktop Blog */}
-                <BlogPreview deviceMode="desktop" darkMode={darkModePreview} />
+                )}
               </div>
             )}
-          </div>
-        )}
 
-        {/* TAB 2: TKJ COVER COMBINATIONS GALLERY */}
-        {activeTab === 'covers' && (
-          <TkjCoverGallery />
-        )}
+            {themeTab === 'covers' && <TkjCoverGallery />}
 
-        {/* TAB 3: AI SVG THEORY DIAGRAM GENERATOR */}
-        {activeTab === 'svg-ai' && (
-          <AiSvgGenerator />
-        )}
+            {themeTab === 'svg-ai' && <AiSvgGenerator />}
 
-        {/* TAB 3: CODE VIEWER */}
-        {activeTab === 'code' && (
-          <div className="space-y-4">
-            <div className="p-4 rounded-xl bg-blue-950/20 border border-blue-900/40 text-xs text-blue-300 flex items-start gap-3">
-              <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
-              <div>
-                <strong>Siap Langsung Dipakai:</strong> Kode di bawah ini adalah file XML Blogger utuh yang telah dibersihkan dari script lama, divalidasi struktur XML-nya, serta dipersenjatai dengan Schema.org JSON-LD, OpenGraph, dan CSS modern yang responsif untuk ponsel pintar.
+            {themeTab === 'code' && (
+              <div className="space-y-4">
+                <div className="p-4 rounded-xl bg-blue-950/20 border border-blue-900/40 text-xs text-blue-300 flex items-start gap-3">
+                  <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Siap Langsung Dipakai (Standar 8 Postingan Beranda):</strong> Kode di bawah ini adalah file XML Blogger utuh Simonmurd yang mendukung tata letak grid responsif <strong>8 kartu artikel di beranda (2×4)</strong>, Schema.org JSON-LD, dan OpenGraph. Pastikan di dasbor Blogger (<strong>Setelan &rarr; Postingan</strong>), opsi <strong>&ldquo;Maksimal postingan yang ditampilkan di halaman utama / Number of posts on main page&rdquo;</strong> diset ke <strong>8</strong>.
+                  </div>
+                </div>
+                <CodeViewer />
               </div>
-            </div>
+            )}
 
-            <CodeViewer />
-          </div>
+            {themeTab === 'audit' && <SeoAuditPanel />}
+          </>
         )}
-
-        {/* TAB 4: AUDIT & PERFORMANCE */}
-        {activeTab === 'audit' && (
-          <SeoAuditPanel />
-        )}
-
       </main>
 
       {/* Guide Modal */}
-      <BloggerGuideModal
-        isOpen={isGuideOpen}
-        onClose={() => setIsGuideOpen(false)}
-      />
-
+      <BloggerGuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
     </div>
   );
 }

@@ -1,0 +1,405 @@
+export type CmsPostStatus = 'draft' | 'published' | 'needs_sync';
+
+export interface ErlanggaArtiKata {
+  istilah: string;
+  definisi: string;
+}
+
+export interface ErlanggaContohSoal {
+  soal: string;
+  penyelesaian: string;
+}
+
+export interface ErlanggaZonaAktivitas {
+  uji_pengetahuan: string[];
+  praktikum: string[];
+  eksperimen: string[];
+}
+
+export interface ErlanggaSubBab {
+  kode_sub: string;
+  judul_sub: string;
+  uraian_html: string;
+  info_tik: string;
+  arti_kata: ErlanggaArtiKata[];
+  contoh_soal: ErlanggaContohSoal;
+  zona_aktivitas: ErlanggaZonaAktivitas;
+}
+
+export interface ErlanggaPilihanGanda {
+  nomor: number;
+  pertanyaan: string;
+  opsi: string[];
+  kunci: string;
+  pembahasan: string;
+}
+
+export interface ErlanggaEsai {
+  nomor: number;
+  pertanyaan: string;
+  kunci_jawaban: string;
+  rubrik_penilaian?: string;
+}
+
+export interface ErlanggaTugasPraktik {
+  nomor: number;
+  judul: string;
+  instruksi: string;
+  panduan_kerja: string;
+  rubrik_penilaian: string;
+}
+
+export interface ErlanggaUlanganAkhir {
+  pilihan_ganda: ErlanggaPilihanGanda[];
+  esai: ErlanggaEsai[];
+  praktik: string;
+  praktik_detail?: ErlanggaTugasPraktik[];
+}
+
+export type ErlanggaVisualAssetType = 'SVG' | 'MOCKUP_HTML' | 'RASTER_DRIVE';
+
+export interface ErlanggaVisualAsset {
+  id: string;
+  placement: 'hero' | 'inline';
+  target_sub_kode?: string;
+  type: ErlanggaVisualAssetType;
+  judul: string;
+  caption: string;
+  svg_code?: string;
+  mockup_html?: string;
+  drive_url?: string;
+  width?: number;
+  height?: number;
+  token_cost: number;
+  consistency_note?: string;
+}
+
+export type AuditNoteCategory = 'visual' | 'seo_structure' | 'curriculum_quiz';
+
+export interface ErlanggaAuditNote {
+  id: string;
+  severity: 'critical' | 'warning' | 'info';
+  category?: AuditNoteCategory;
+  section: string;
+  message: string;
+  suggested_fix: string;
+  quick_target?: 'visuals' | 'editor';
+  resolved?: boolean;
+}
+
+export type MediaAuditStatusLabel =
+  | 'PERLU UPGRADE GAMBAR'
+  | 'PERLU KOMPRESI/RESIZE'
+  | 'OK';
+
+export interface ProMediaAuditItem {
+  id: string;
+  sourceType: 'IMG_HTML' | 'SVG_HTML' | 'SVG' | 'MOCKUP_HTML' | 'RASTER_DRIVE';
+  title: string;
+  sectionLabel: string;
+  srcPreview: string;
+  altText: string;
+  statusLabel: MediaAuditStatusLabel;
+  reasons: string[];
+  recommendedAction: string;
+  quickTarget: 'visuals' | 'editor';
+}
+
+export interface FiveGateScoreBreakdown {
+  akurasiTeknis: number; // max 25
+  pedagogiErlangga: number; // max 20
+  validitasSvg: number; // max 20
+  bahasaHtml: number; // max 15
+  kualitasSoal: number; // max 20
+}
+
+export interface FiveGateStatusItem {
+  gate: 1 | 2 | 3 | 4 | 5;
+  name: string;
+  passed: boolean;
+  scoreLabel: string;
+  detail: string;
+  executorSlotId?: string;
+  executorEngine?: string;
+}
+
+export interface FiveGateQcReport {
+  totalScore: number; // 0 - 100
+  passed: boolean; // >= 95
+  editorialStatus: 'LOLOS_TERBIT' | 'REVISI_REDAKSI';
+  revisionCyclesUsed: number;
+  writerEngine?: string;
+  writerSlotId?: string;
+  auditorEngine?: string;
+  auditorSlotId?: string;
+  wordCount: number;
+  mcCount: number;
+  hasCliBlock: boolean;
+  hasComparisonTable: boolean;
+  hasValidSvg: boolean;
+  breakdown: FiveGateScoreBreakdown;
+  gates: FiveGateStatusItem[];
+  weakestArea?: string;
+  editorialNotes: string[];
+  evaluatedAt: string;
+}
+
+export interface LegacyRemasterSnapshot {
+  bloggerPostId: string;
+  originalTitle: string;
+  originalUrl: string;
+  originalPublished: string;
+  originalLabels: string[];
+  originalWordCount: number;
+  originalScore: number;
+  originalContentHtml: string;
+  remasteredAt: string;
+  remasteredScore: number;
+}
+
+export interface ProBloggerAuditReport {
+  publicationScore: number; // 0 - 100
+  scoreBreakdown: {
+    visualScore: number; // max 35
+    seoStructureScore: number; // max 35
+    curriculumQuizScore: number; // max 30
+  };
+  mediaAudit: ProMediaAuditItem[];
+  groupedIssues: {
+    visualsAndMedia: ErlanggaAuditNote[];
+    contentAndSeo: ErlanggaAuditNote[];
+    curriculumAndQuiz: ErlanggaAuditNote[];
+  };
+  missingDiagramSuggestions: string[];
+  overallSummary?: string;
+  auditedAt: string;
+  fiveGateQc?: FiveGateQcReport;
+  legacySnapshot?: LegacyRemasterSnapshot;
+}
+
+export interface ScannedBloggerPostItem {
+  bloggerPostId: string;
+  title: string;
+  url: string;
+  published: string;
+  updated: string;
+  labels: string[];
+  contentHtml: string;
+  sourceKind?: 'blogger_api' | 'xml_feed';
+  report: ProBloggerAuditReport;
+  aiSummary?: string;
+  aiAudited?: boolean;
+  remasteredPostId?: string;
+}
+
+export interface VisualStudioHandoffPayload {
+  title: string;
+  caption: string;
+  promptHint: string;
+  targetSubKode?: string;
+  preferMode: 'svg' | 'raster';
+}
+
+export interface ErlanggaCmsPost {
+  id: string;
+  blogger_post_id: string;
+  blogger_url: string;
+  status: CmsPostStatus;
+  updated_at: string;
+  meta: {
+    nomor_bab: string;
+    judul_bab: string;
+    mapel: string;
+    kd_pengetahuan: string;
+    kd_keterampilan: string;
+    labels: string[];
+    seo_description?: string;
+    legacy_published_at?: string;
+  };
+  pendahuluan: {
+    teks_pengantar: string;
+    pertanyaan_pemantik: string;
+  };
+  sub_bab: ErlanggaSubBab[];
+  rangkuman: string[];
+  ulangan_akhir: ErlanggaUlanganAkhir;
+  visual_assets: ErlanggaVisualAsset[];
+  catatan_audit_ai: ErlanggaAuditNote[];
+  last_audit_score?: number;
+  last_audit_report?: ProBloggerAuditReport;
+}
+
+export type AiProviderId = 'gemini' | 'openai' | 'claude';
+
+export type ApiKeySlotId =
+  | 'GEMINI_KEY_1'
+  | 'GEMINI_KEY_2'
+  | 'GEMINI_KEY_3'
+  | 'GEMINI_KEY_4'
+  | 'GEMINI_KEY_5'
+  | 'GEMINI_KEY_6'
+  | 'GEMINI_KEY_7'
+  | 'GEMINI_KEY_8'
+  | 'GEMINI_KEY_9'
+  | 'GEMINI_KEY_10'
+  | 'GEMINI_KEY_11'
+  | 'GEMINI_KEY_12'
+  | 'OPENAI_KEY_1'
+  | 'OPENAI_KEY_2'
+  | 'OPENAI_KEY_3'
+  | 'OPENAI_KEY_4'
+  | 'OPENAI_KEY_5'
+  | 'OPENAI_KEY_6'
+  | 'OPENAI_KEY_7'
+  | 'OPENAI_KEY_8'
+  | 'CLAUDE_KEY_1'
+  | 'CLAUDE_KEY_2'
+  | 'CLAUDE_KEY_3'
+  | 'CLAUDE_KEY_4'
+  | 'CLAUDE_KEY_5'
+  | 'CLAUDE_KEY_6'
+  | 'CLAUDE_KEY_7'
+  | 'CLAUDE_KEY_8';
+
+export type ApiKeySlotStatus =
+  | 'configured'
+  | 'active'
+  | 'quota_limited'
+  | 'invalid'
+  | 'unconfigured'
+  | 'disabled';
+
+export type WorkforceAttendanceStatus = 'hadir' | 'cooldown' | 'offline';
+
+export type WorkforceDivisionId =
+  | 'materi_seo'
+  | 'visual_svg'
+  | 'qa_bank_soal'
+  | 'qa_auditor';
+
+export interface WorkforceWorkerSummary {
+  slotId: ApiKeySlotId;
+  provider: AiProviderId;
+  engine: string;
+  model?: string;
+  attendance: WorkforceAttendanceStatus;
+  cooldownRemainingSec: number;
+  assignedDivision?: WorkforceDivisionId;
+  usageCount: number;
+  lastError?: string;
+}
+
+export interface WorkforceDivisionSummary {
+  divisionId: WorkforceDivisionId;
+  title: string;
+  subtitle: string;
+  assignedSlots: WorkforceWorkerSummary[];
+}
+
+export interface WorkforceRosterSnapshot {
+  hadirCount: number;
+  cooldownCount: number;
+  offlineCount: number;
+  totalConfigured: number;
+  updatedAtIso: string;
+  workers: WorkforceWorkerSummary[];
+  divisions: WorkforceDivisionSummary[];
+}
+
+export interface ApiKeySlotMetadata {
+  slotId: ApiKeySlotId;
+  provider: AiProviderId;
+  detectedEngine?: string;
+  detectedModel?: string;
+  label: string;
+  envVarName: string;
+  configuredOnServer: boolean;
+  maskedPreview: string;
+  enabled: boolean;
+  status: ApiKeySlotStatus;
+  attendanceStatus?: WorkforceAttendanceStatus;
+  cooldownRemainingSec?: number;
+  assignedDivision?: WorkforceDivisionId;
+  lastCheckedAt?: string;
+  lastLatencyMs?: number;
+  lastError?: string;
+  usageCount: number;
+  cooldownUntil?: number;
+}
+
+export type AgentRoleId =
+  | 'orchestrator'
+  | 'materi_seo'
+  | 'visual_svg'
+  | 'qa_bank_soal'
+  | 'qa_auditor'
+  | 'fase_f_generator'
+  | 'legacy_remaster'
+  | 'system';
+
+export interface OrchestratorRetryItem {
+  chapterId: string;
+  bookNumber?: number;
+  nomorBab: string;
+  title: string;
+  action: string;
+  attempts: number;
+  lastError: string;
+  queuedAtIso: string;
+}
+
+export interface AgentDelegationLog {
+  id: string;
+  ownerUid?: string;
+  runId: string;
+  command: string;
+  agentRole: AgentRoleId | string;
+  provider: AiProviderId | 'system';
+  keySlotId: string;
+  chapterId?: string;
+  chapterTitle?: string;
+  status: 'running' | 'success' | 'failover' | 'error' | 'skipped';
+  detail: string;
+  timestampIso?: string;
+}
+
+export interface FirebaseSyncStatus {
+  configured: boolean;
+  connectionChecked: boolean;
+  connectionHealthy: boolean;
+  connectionError?: string;
+  userUid: string | null;
+  userEmail: string | null;
+  emailVerified: boolean;
+  authLoading: boolean;
+  migrating: boolean;
+  migratedCount: number;
+  lastSyncAt?: string;
+  activeSource: 'firestore' | 'local_fallback';
+  firestoreProjectId: string;
+  firestoreDatabaseId: string;
+}
+
+export interface FirestoreQuestionBankDoc {
+  id: string;
+  ownerUid: string;
+  chapterId: string;
+  mapel: string;
+  judulBab: string;
+  pilihan_ganda: ErlanggaPilihanGanda[];
+  esai: ErlanggaEsai[];
+  praktik: string;
+  praktik_detail?: ErlanggaTugasPraktik[];
+  sourceModel?: string;
+  updated_at: string;
+}
+
+export interface CmsConnectionSettings {
+  appsScriptUrl: string;
+  oauthClientId: string;
+  bloggerBlogId: string;
+  activePostId: string;
+  allowCrossProviderFailover?: boolean;
+  disabledKeySlots?: string[];
+}
+

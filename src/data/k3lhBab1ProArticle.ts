@@ -8,9 +8,11 @@ export const K3LH_BAB1_PRO_META = {
   title: 'KJD - Prinsip K3LH (BAB 1)(Kelas X)',
   category: 'X DDPK TJKT',
   url: 'https://www.simonmurd.com/2021/07/komputer-dan-jaringan-dasar-prinsip.html',
+  seoDescription:
+    'Pelajari Prinsip K3LH Kelas X SMK TJKT: UU No. 1/1970, kesehatan kerja, tata ruang lab komputer 2 m²/siswa, rambu bahaya, dan kuis interaktif.',
   summaryOfFixes: [
     'Mengganti soal no. 3 yang salah tempat (sebelumnya membahas simbol "flowchart") dengan soal K3LH tentang rambu tegangan listrik tinggi.',
-    'Memperbaiki typo buku/OCR: "intelegen" → "intelijen", "Resiko" → "Risiko", "pemakai jalan" → "pengguna area kerja", dan memperhalus diksi "Tidak lupa ingatan (gila)".',
+    'Memperbaiki typo buku/OCR: "intelegen" → "intelijen", "Resiko" → "Risiko", "pemakai jalan" → "pengguna area kerja", merapikan satuan m²/CO₂, serta memperhalus diksi "Tidak lupa ingatan (gila)".',
     'Mendesain ulang Denah Lab Komputer (APAR & MCB dipindah aman ke dalam dinding ruang + legenda rapi) dan Katalog Simbol K3LH (garis header tidak memotong judul, teks tidak keluar kartu, ikon vektor jelas).',
     'Merapikan pil vertikal "SOP & UU No 1/1970" agar tidak keluar kotak dan menggabungkan diagram berulang menjadi 7 diagram padat tanpa overlap.',
     'Menambahkan atribut kunci jawaban (data-answer & data-explain) pada 10 soal Pilihan Ganda agar bisa dikerjakan interaktif langsung oleh siswa.',
@@ -57,7 +59,7 @@ const SVG_HERO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" 
   <path d="M566 176 C566 162 586 156 586 166 C586 176 574 178 566 176 Z" fill="none" stroke="var(--cov-amber)" stroke-width="2"></path>
   <text x="608" y="165" font-family="'Plus Jakarta Sans', sans-serif" font-size="15" font-weight="800" fill="var(--cov-text)">3. Lingkungan</text>
   <text x="608" y="182" font-family="'Fira Code', monospace" font-size="11" fill="var(--cov-amber)">Permendiknas 24/2007</text>
-  <text x="554" y="218" font-family="'Plus Jakarta Sans', sans-serif" font-size="12" fill="var(--cov-muted)">Rasio ruang 2 m2/siswa,</text>
+  <text x="554" y="218" font-family="'Plus Jakarta Sans', sans-serif" font-size="12" fill="var(--cov-muted)">Rasio ruang 2 m&#178;/siswa,</text>
   <text x="554" y="238" font-family="'Plus Jakarta Sans', sans-serif" font-size="12" fill="var(--cov-muted)">sirkulasi udara, panel MCB</text>
   <text x="554" y="258" font-family="'Plus Jakarta Sans', sans-serif" font-size="12" fill="var(--cov-muted)">&amp; rambu bahaya jelas</text>
   <rect x="554" y="278" width="188" height="24" rx="6" fill="var(--cov-amber)" fill-opacity="0.14"></rect>
@@ -193,7 +195,7 @@ const SVG_FUNGSI_LAB = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800
 const SVG_DENAH_LAB = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 440" preserveAspectRatio="xMidYMid meet" role="img" style="width:100%;height:auto;display:block;">
   <rect x="8" y="8" width="784" height="424" rx="16" fill="var(--cov-bg-grad)" stroke="var(--cov-border)" stroke-width="1.5"></rect>
   <text x="36" y="40" font-family="'Fira Code', monospace" font-size="11" font-weight="700" fill="var(--cov-cyan)">DENAH LAB // PERMENDIKNAS NO. 24 TAHUN 2007</text>
-  <text x="36" y="64" font-family="'Outfit', 'Plus Jakarta Sans', sans-serif" font-size="18.5" font-weight="800" fill="var(--cov-text)">Tata Ruang Lab Komputer Ideal (Lebar Min. 5 m · Rasio 2 m2/Siswa)</text>
+  <text x="36" y="64" font-family="'Outfit', 'Plus Jakarta Sans', sans-serif" font-size="18.5" font-weight="800" fill="var(--cov-text)">Tata Ruang Lab Komputer Ideal (Lebar Min. 5 m · Rasio 2 m&#178;/Siswa)</text>
 
   <rect x="36" y="82" width="728" height="292" rx="14" fill="var(--cov-card)" stroke="var(--cov-blue)" stroke-width="2"></rect>
 
@@ -207,7 +209,7 @@ const SVG_DENAH_LAB = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 
   <text x="635" y="116" text-anchor="middle" font-family="'Fira Code', monospace" font-size="11" font-weight="700" fill="var(--cov-blue)">GUDANG ALAT &amp; BAHAN PISAH</text>
 
   <rect x="60" y="150" width="480" height="128" rx="10" fill="var(--cov-blue)" fill-opacity="0.06" stroke="var(--cov-border)" stroke-width="1.2"></rect>
-  <text x="300" y="172" text-anchor="middle" font-family="'Plus Jakarta Sans', sans-serif" font-size="12.5" font-weight="800" fill="var(--cov-text)">Zona Meja Praktik Siswa (Rasio &gt;= 2 m2 per Siswa)</text>
+  <text x="300" y="172" text-anchor="middle" font-family="'Plus Jakarta Sans', sans-serif" font-size="12.5" font-weight="800" fill="var(--cov-text)">Zona Meja Praktik Siswa (Rasio &gt;= 2 m&#178; per Siswa)</text>
   <rect x="84" y="188" width="128" height="34" rx="6" fill="var(--cov-card)" stroke="var(--cov-blue)" stroke-width="1.2"></rect>
   <text x="148" y="209" text-anchor="middle" font-family="'Fira Code', monospace" font-size="11" fill="var(--cov-text)">Meja PC 01–08</text>
   <rect x="236" y="188" width="128" height="34" rx="6" fill="var(--cov-card)" stroke="var(--cov-blue)" stroke-width="1.2"></rect>
@@ -294,7 +296,7 @@ const SVG_KATALOG_SIMBOL = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
   <rect x="641" y="320" width="18" height="28" rx="4" fill="var(--cov-rose)"></rect>
   <path d="M645 316 H655 V320 H645 Z" fill="var(--cov-text)"></path>
   <text x="650" y="390" text-anchor="middle" font-family="'Plus Jakarta Sans', sans-serif" font-size="14" font-weight="800" fill="var(--cov-text)">APAR &amp; Jalur Aman</text>
-  <text x="650" y="414" text-anchor="middle" font-family="'Plus Jakarta Sans', sans-serif" font-size="11.5" fill="var(--cov-muted)">Pemadam listrik CO2 &amp;</text>
+  <text x="650" y="414" text-anchor="middle" font-family="'Plus Jakarta Sans', sans-serif" font-size="11.5" fill="var(--cov-muted)">Pemadam listrik CO&#8322; &amp;</text>
   <text x="650" y="432" text-anchor="middle" font-family="'Plus Jakarta Sans', sans-serif" font-size="11.5" fill="var(--cov-muted)">lokasi kotak P3K darurat</text>
   <rect x="574" y="444" width="152" height="18" rx="5" fill="var(--cov-emerald)" fill-opacity="0.14"></rect>
   <text x="650" y="457" text-anchor="middle" font-family="'Fira Code', monospace" font-size="10" font-weight="700" fill="var(--cov-emerald)">KESELAMATAN DARURAT</text>

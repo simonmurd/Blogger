@@ -1,0 +1,321 @@
+{
+  "entities": {
+    "Chapter": {
+      "title": "Chapter",
+      "description": "Structured Simonmurd AI CMS curriculum chapter stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "blogger_post_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "blogger_url": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "published", "needs_sync"]
+        },
+        "updated_at": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "meta": {
+          "type": "object"
+        },
+        "pendahuluan": {
+          "type": "object"
+        },
+        "sub_bab": {
+          "type": "array"
+        },
+        "rangkuman": {
+          "type": "array"
+        },
+        "ulangan_akhir": {
+          "type": "object"
+        },
+        "visual_assets": {
+          "type": "array"
+        },
+        "catatan_audit_ai": {
+          "type": "array"
+        },
+        "last_audit_score": {
+          "type": "number"
+        },
+        "last_audit_report": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "status",
+        "updated_at",
+        "meta",
+        "pendahuluan",
+        "sub_bab",
+        "rangkuman",
+        "ulangan_akhir",
+        "visual_assets",
+        "catatan_audit_ai",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuestionBank": {
+      "title": "QuestionBank",
+      "description": "Dynamic SMK TJKT/KKA question bank linked to a chapter or standalone topic.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "chapterId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "mapel": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "judulBab": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "pilihan_ganda": {
+          "type": "array"
+        },
+        "esai": {
+          "type": "array"
+        },
+        "praktik": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "praktik_detail": {
+          "type": "array"
+        },
+        "sourceModel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updated_at": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "chapterId",
+        "mapel",
+        "judulBab",
+        "pilihan_ganda",
+        "esai",
+        "praktik",
+        "updated_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CmsSettings": {
+      "title": "CmsSettings",
+      "description": "User workspace connection settings and masked key-slot routing status (never stores raw API secrets).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "appsScriptUrl": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "oauthClientId": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "bloggerBlogId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "activePostId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "migratedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "migratedChapterCount": {
+          "type": "number"
+        },
+        "allowCrossProviderFailover": {
+          "type": "boolean"
+        },
+        "keyPoolMetadata": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "oauthClientId",
+        "bloggerBlogId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AgentLog": {
+      "title": "AgentLog",
+      "description": "Real-time Master Orchestrator and Sub-Agent delegation execution record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "command": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "agentRole": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["gemini", "openai", "claude", "system"]
+        },
+        "keySlotId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "chapterId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "chapterTitle": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["running", "success", "failover", "error", "skipped"]
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "runId",
+        "command",
+        "agentRole",
+        "provider",
+        "keySlotId",
+        "status",
+        "detail",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/Chapter" },
+      "description": "Per-owner Simonmurd AI CMS curriculum chapters synced in real time."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionBank" },
+      "description": "Evaluation question banks mapped to curriculum chapters or custom topics."
+    },
+    "/cms_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CmsSettings" },
+      "description": "Workspace connection settings and masked API pool routing metadata."
+    },
+    "/agent_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AgentLog" },
+      "description": "Execution and delegation audit logs produced by Kepala Agen AI CMS."
+    }
+  }
+}

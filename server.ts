@@ -5,7 +5,14 @@ import dns from 'node:dns/promises';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  sharedAiKeyPool,
+  callOpenAiChatRaw,
+  callClaudeMessagesRaw,
+} from './server/aiKeyPool.ts';
+import { runMultiAgentOrchestration } from './server/agentOrchestrator.ts';
+import { generateCompleteFaseFChapter } from './server/faseFGenerator.ts';
 import { sanitizeTheorySvg } from './src/utils/svgSanitizer.ts';
 import {
   stripHtmlToTheoryText,
@@ -32,6 +39,29 @@ import {
   type AutoSvgReplacementItem,
   type AutoSvgScope,
 } from './src/utils/publicAutoSvg.ts';
+import {
+  runDeterministicErlanggaAudit,
+  buildProBloggerAuditReport,
+  buildScore100ActionPlan,
+  auditRawBloggerPostHtml,
+} from './src/utils/cmsQaAudit.ts';
+import {
+  normalizeGeneratedBankSoal,
+  parsePraktikStringToTasks,
+} from './src/utils/bankSoalGenerator.ts';
+import {
+  MalformedAiJsonError,
+  applyTargetedEditPatch,
+  normalizeSubBabCode,
+  parseStructuredJsonObject,
+  type TargetedEditPatch,
+} from './src/utils/targetedEditMerge.ts';
+import type {
+  AuditNoteCategory,
+  ErlanggaAuditNote,
+  ErlanggaCmsPost,
+  ProBloggerAuditReport,
+} from './src/types/erlanggaCms.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -121,9 +151,9 @@ function scopeSvgDefsIds(svg: string): string {
 }
 
 const PRIMARY_TEXT_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_TEXT_MODEL = 'gemini-3.1-flash-lite';
+const FALLBACK_TEXT_MODEL = 'gemini-3.5-flash-lite';
 const AUTO_SVG_CACHE_FILE = path.resolve(__dirname, '.cache', 'auto-svg-cache.json');
-const dailyExhaustedModels = new Map<string, number>();
+const dailyExhaustedModels = new Map<string, { until: number; lastError: unknown }>();
 
 interface AnalyzeCacheEntry {
   articleSummary: string;
@@ -278,6 +308,7 @@ function isQuotaOrUnavailableError(err: unknown): boolean {
 }
 
 function isTransientGeminiError(err: unknown): boolean {
+  if (err instanceof MalformedAiJsonError) return err.retryable;
   if (isDailyQuotaExhausted(err)) return false;
   const errorObj = err as { status?: number; statusCode?: number; message?: string };
   const status = Number(errorObj?.status || errorObj?.statusCode || 0);
@@ -339,6 +370,50 @@ function sanitizeAiPolishedMaskedHtml(html: string): string {
     .trim();
 }
 
+function buildCmsThinkingAndTokenConfig(modelName: string, maxOutputTokens = 8192) {
+  return {
+    maxOutputTokens,
+    ...(modelName.startsWith('gemini-4')
+      ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+      : {}),
+  };
+}
+
+function assertValidFinishAndText(
+  response: { text?: string; candidates?: Array<{ finishReason?: unknown }> },
+  emptyMsg: string,
+  maxTokensMsg: string
+): string {
+  const finishReason = String(response.candidates?.[0]?.finishReason || '');
+  const raw = response.text?.trim() || '';
+  if (finishReason === 'RECITATION') {
+    throw new MalformedAiJsonError(
+      'Model menahan output karena terlalu mirip teks sumber. Coba gunakan instruksi yang lebih spesifik.',
+      false
+    );
+  }
+  if (!raw) {
+    throw new MalformedAiJsonError(emptyMsg, false);
+  }
+  if (finishReason === 'MAX_TOKENS') {
+    throw new MalformedAiJsonError(maxTokensMsg, false);
+  }
+  return raw;
+}
+
+function markModelDailyExhausted(modelName: string, err: unknown) {
+  const rawMsg = String((err as { message?: string })?.message || '');
+  const retrySecs = extractRetrySeconds(rawMsg);
+  const cooldownMs =
+    retrySecs && retrySecs > 0
+      ? Math.min(15 * 60 * 1000, Math.max(60 * 1000, retrySecs * 1000))
+      : 15 * 60 * 1000;
+  dailyExhaustedModels.set(modelName, {
+    until: Date.now() + cooldownMs,
+    lastError: err,
+  });
+}
+
 async function callGeminiWithRetry<T>(fn: () => Promise<T>): Promise<T> {
   const maxAttempts = 3;
   let lastError: unknown;
@@ -361,42 +436,93 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>): Promise<T> {
   throw lastError;
 }
 
+function createGeminiClient(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
 async function callGeminiWithModelFallback<T>(
   routeTag: string,
-  invokeWithModel: (modelName: string) => Promise<T>
+  invokeWithModel: (ai: GoogleGenAI, modelName: string) => Promise<T>
 ): Promise<{ result: T; modelUsed: string }> {
-  const primaryCooldownUntil = dailyExhaustedModels.get(PRIMARY_TEXT_MODEL) || 0;
-  const skipPrimary = primaryCooldownUntil > Date.now();
+  const candidates = [PRIMARY_TEXT_MODEL, FALLBACK_TEXT_MODEL];
+  let lastError: unknown;
+  let cooldownError: unknown;
 
-  if (!skipPrimary) {
+  for (const modelName of candidates) {
+    const cooldown = dailyExhaustedModels.get(modelName);
+    if (cooldown && cooldown.until > Date.now()) {
+      cooldownError = cooldown.lastError;
+      continue;
+    }
     try {
-      const result = await callGeminiWithRetry(() => invokeWithModel(PRIMARY_TEXT_MODEL));
-      return { result, modelUsed: PRIMARY_TEXT_MODEL };
-    } catch (primaryErr) {
-      if (isDailyQuotaExhausted(primaryErr)) {
-        dailyExhaustedModels.set(PRIMARY_TEXT_MODEL, Date.now() + 15 * 60 * 1000);
+      const { result } = await sharedAiKeyPool.executeWithRotation({
+        provider: 'gemini',
+        onFailover: (trace) => console.warn(`[${routeTag}:${modelName}] ${trace.message}`),
+        runner: ({ apiKey }) =>
+          callGeminiWithRetry(() => invokeWithModel(createGeminiClient(apiKey), modelName)),
+      });
+      return { result, modelUsed: modelName };
+    } catch (err) {
+      lastError = err;
+      if (isDailyQuotaExhausted(err)) {
+        markModelDailyExhausted(modelName, err);
       }
-      if (!isQuotaOrUnavailableError(primaryErr)) {
-        throw primaryErr;
+      if (!isQuotaOrUnavailableError(err)) {
+        throw err;
       }
       console.warn(
-        `[${routeTag}] Model ${PRIMARY_TEXT_MODEL} terkena batas kuota/kapasitas, beralih ke model cadangan ${FALLBACK_TEXT_MODEL}...`
+        `[${routeTag}] Model ${modelName} terkena batas kuota/kapasitas pada seluruh slot aktif, beralih ke model cadangan berikutnya...`
       );
     }
   }
 
-  const fallbackResult = await callGeminiWithRetry(() =>
-    invokeWithModel(FALLBACK_TEXT_MODEL)
-  );
-  return { result: fallbackResult, modelUsed: FALLBACK_TEXT_MODEL };
+  if (lastError !== undefined) {
+    throw lastError;
+  }
+  if (cooldownError !== undefined) {
+    throw cooldownError;
+  }
+  const quotaErr = new Error('Kuota Gemini API harian sementara penuh. Silakan coba beberapa saat lagi.') as Error & {
+    status: number;
+  };
+  quotaErr.status = 429;
+  throw quotaErr;
 }
 
 function sendGeminiErrorResponse(res: express.Response, routeTag: string, err: unknown, fallbackLabel: string) {
-  const errorObj = err as { status?: number; statusCode?: number; message?: string };
-  const status = Number(errorObj?.status || errorObj?.statusCode || 500);
-  const rawMsg = errorObj?.message || 'Terjadi kesalahan saat memanggil Gemini API.';
+  const errorObj = (err && typeof err === 'object' ? err : {}) as {
+    status?: number;
+    statusCode?: number;
+    message?: string;
+  };
+  const status = Number(errorObj.status || errorObj.statusCode || 500);
+  const rawMsg =
+    typeof err === 'string' && err.trim()
+      ? err
+      : errorObj.message || 'Terjadi kesalahan saat memanggil Gemini API.';
 
-  console.error(`[${routeTag}] Gemini error:`, status, rawMsg);
+  if (err instanceof MalformedAiJsonError) {
+    console.warn(`[${routeTag}] Malformed AI JSON:`, err.message);
+    res.status(502).json({ error: err.message });
+    return;
+  }
+
+  if (
+    status === 429 ||
+    status === 503 ||
+    /quota|rate|resource_exhausted|UNAVAILABLE|high demand/i.test(rawMsg)
+  ) {
+    console.warn(`[${routeTag}] Gemini quota/capacity (${status}):`, rawMsg.slice(0, 260));
+  } else {
+    console.error(`[${routeTag}] Gemini error:`, status, rawMsg);
+  }
 
   if (status === 401 || status === 403 || /API_KEY|permission|unauthorized/i.test(rawMsg)) {
     res.status(502).json({
@@ -407,9 +533,14 @@ function sendGeminiErrorResponse(res: express.Response, routeTag: string, err: u
   if (status === 429 || /quota|rate|resource_exhausted/i.test(rawMsg)) {
     const isDaily = isDailyQuotaExhausted(err);
     const waitStr = formatIndonesianWaitTime(extractRetrySeconds(rawMsg));
+    const limitMatch = rawMsg.match(/limit:\s*(\d+)/i)?.[1];
+    const modelMatch = rawMsg.match(/model:\s*([a-z0-9._-]+)/i)?.[1];
+    const quotaDetail = limitMatch
+      ? `${limitMatch} request/hari${modelMatch ? ` pada ${modelMatch}` : ''}`
+      : 'Free Tier';
     res.status(429).json({
       error: isDaily
-        ? `Kuota harian gratis (Free Tier 20 request/hari) pada kunci Gemini API saat ini sudah habis${waitStr ? ` (reset dalam ${waitStr})` : ''}. Buka Settings > Secrets di AI Studio untuk memakai API key berbayar (billing aktif) agar batas kuota jauh lebih besar, atau tunggu hingga kuota harian di-reset.`
+        ? `Kuota harian gratis (${quotaDetail}) pada kunci Gemini API saat ini sudah habis${waitStr ? ` (reset dalam ${waitStr})` : ''}. Buka Settings > Secrets di AI Studio untuk memakai API key berbayar (billing aktif) agar batas kuota jauh lebih besar, atau tunggu hingga kuota harian di-reset.`
         : `Batas permintaan per menit (kuota) Gemini API sementara tercapai${waitStr ? `. Coba lagi dalam ${waitStr}.` : '. Tunggu sebentar lalu coba lagi.'}`,
     });
     return;
@@ -433,12 +564,13 @@ function sendGeminiErrorResponse(res: express.Response, routeTag: string, err: u
   });
 }
 
-async function generateTheoryWithModelFallback(ai: GoogleGenAI, userPrompt: string) {
-  return callGeminiWithModelFallback('api/svg-theory', (modelName) =>
-    ai.models.generateContent({
+async function generateTheoryWithModelFallback(userPrompt: string) {
+  return callGeminiWithModelFallback('api/svg-theory', async (ai, modelName) => {
+    const response = await ai.models.generateContent({
       model: modelName,
       contents: userPrompt,
       config: {
+        ...buildCmsThinkingAndTokenConfig(modelName, 6144),
         systemInstruction: SYSTEM_INSTRUCTION,
         responseMimeType: 'application/json',
         responseSchema: {
@@ -464,19 +596,57 @@ async function generateTheoryWithModelFallback(ai: GoogleGenAI, userPrompt: stri
           required: ['conceptSummary', 'diagramType', 'caption', 'svgCode'],
         },
       },
-    })
-  );
+    });
+
+    const rawText = assertValidFinishAndText(
+      response,
+      'Model AI tidak mengembalikan konten diagram SVG. Silakan coba ulangi.',
+      'Diagram SVG terlalu kompleks sehingga terpotong batas output AI. Coba ringkas teks input atau ulangi.'
+    );
+
+    const parsed = parseStructuredJsonObject<{
+      conceptSummary?: string;
+      diagramType?: string;
+      caption?: string;
+      svgCode?: string;
+    }>(rawText, 'Respons SVG AI bukan JSON yang valid. Silakan coba buat ulang.');
+
+    let candidateSvg = String(parsed.svgCode || '').trim();
+    if (!candidateSvg) {
+      throw new MalformedAiJsonError('Respons AI belum menyertakan kode SVG. Silakan coba lagi.', true);
+    }
+
+    // Repair truncated closing </svg> if opening <svg ...> and geometric elements exist
+    if (/<svg\b/i.test(candidateSvg) && !/<\/svg>/i.test(candidateSvg)) {
+      candidateSvg = `${candidateSvg}</svg>`;
+    }
+
+    let sanitized: { svg: string; viewBox: string };
+    try {
+      sanitized = sanitizeTheorySvg(candidateSvg);
+    } catch (svgErr: unknown) {
+      const msg = svgErr instanceof Error ? svgErr.message : 'Respons tidak memuat elemen <svg> yang valid.';
+      throw new MalformedAiJsonError(msg, true);
+    }
+
+    return {
+      conceptSummary: (parsed.conceptSummary || '').trim(),
+      diagramType: (parsed.diagramType || '').trim(),
+      caption: (parsed.caption || '').trim(),
+      svg: scopeSvgDefsIds(sanitized.svg),
+      viewBox: sanitized.viewBox,
+    };
+  });
 }
 
 async function runArticleAnalysisPlan(params: {
-  apiKey: string;
   title: string;
   category: string;
   rawArticle: string;
   analysisScope: AutoSvgScope;
   maxConsolidatedSlots?: number;
 }): Promise<{ payload: AnalyzeCacheEntry; modelUsed: string }> {
-  const { apiKey, title, category, rawArticle, analysisScope, maxConsolidatedSlots = 10 } = params;
+  const { title, category, rawArticle, analysisScope, maxConsolidatedSlots = 10 } = params;
   const cleanText = stripHtmlToTheoryText(rawArticle);
   const detectedImgBlocks = extractImageBlocksFromHtml(rawArticle);
 
@@ -523,20 +693,12 @@ async function runArticleAnalysisPlan(params: {
     .filter(Boolean)
     .join('\n\n');
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-
-  const { result: response, modelUsed } = await callGeminiWithModelFallback('api/svg-theory/analyze', (modelName) =>
-    ai.models.generateContent({
+  const { result: parsed, modelUsed } = await callGeminiWithModelFallback('api/svg-theory/analyze', async (ai, modelName) => {
+    const response = await ai.models.generateContent({
       model: modelName,
       contents: userPrompt,
       config: {
+        ...buildCmsThinkingAndTokenConfig(modelName, 6144),
         systemInstruction: ANALYZE_SYSTEM_INSTRUCTION,
         responseMimeType: 'application/json',
         responseSchema: {
@@ -601,32 +763,26 @@ async function runArticleAnalysisPlan(params: {
           required: ['articleSummary', 'recommendations'],
         },
       },
-    })
-  );
-
-  const rawText = response.text?.trim();
-  if (!rawText) {
-    throw new BloggerFetchError(502, 'Model AI tidak mengembalikan hasil analisis naskah.');
-  }
-
-  let parsed: {
-    articleSummary?: string;
-    recommendations?: Array<{
-      placement?: string;
-      sectionHeading?: string;
-      diagramTitle?: string;
-      diagramStyle?: string;
-      replaceImageIndices?: number[];
-      insertAfterHint?: string;
-      reason?: string;
-      excerpt?: string;
-    }>;
-  };
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    throw new BloggerFetchError(502, 'Respons analisis AI bukan JSON yang valid. Silakan coba lagi.');
-  }
+    });
+    const rawText = assertValidFinishAndText(
+      response,
+      'Model AI tidak mengembalikan hasil analisis naskah.',
+      'Hasil analisis naskah terlalu panjang dan terpotong.'
+    );
+    return parseStructuredJsonObject<{
+      articleSummary?: string;
+      recommendations?: Array<{
+        placement?: string;
+        sectionHeading?: string;
+        diagramTitle?: string;
+        diagramStyle?: string;
+        replaceImageIndices?: number[];
+        insertAfterHint?: string;
+        reason?: string;
+        excerpt?: string;
+      }>;
+    }>(rawText, 'Respons analisis AI bukan JSON yang valid. Silakan coba lagi.');
+  });
 
   const validStyles = new Set([
     'architecture',
@@ -699,21 +855,186 @@ async function runArticleAnalysisPlan(params: {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   const autoSvgDiskCache = await loadAutoSvgCacheFromDisk(AUTO_SVG_CACHE_FILE);
   const inFlightAutoSvg = new Map<string, Promise<AutoSvgCachedEntry>>();
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    const slots = sharedAiKeyPool.getStatusSnapshot();
+    res.json({
+      ok: true,
+      geminiConfigured: sharedAiKeyPool.hasAnyConfiguredKey('gemini'),
+      openaiConfigured: sharedAiKeyPool.hasAnyConfiguredKey('openai'),
+      claudeConfigured: sharedAiKeyPool.hasAnyConfiguredKey('claude'),
+      configuredKeyCount: slots.filter((s) => s.configuredOnServer).length,
+    });
+  });
+
+  app.get('/api/ai/keys/status', (req, res) => {
+    const rawDisabled = typeof req.query.disabled === 'string' ? req.query.disabled : '';
+    const disabledSet = new Set(
+      rawDisabled
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    );
+    res.json({
+      ok: true,
+      slots: sharedAiKeyPool.getStatusSnapshot(disabledSet),
+    });
+  });
+
+  app.post('/api/ai/keys/test', async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const disabledList = Array.isArray(body.disabledKeySlots)
+      ? body.disabledKeySlots.map(String)
+      : [];
+    const disabledSet = new Set(disabledList);
+    const slots = await sharedAiKeyPool.testAllConfiguredKeys(disabledSet);
+    res.json({ ok: true, slots });
+  });
+
+  app.post('/api/ai/openai/chat', async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const prompt = sanitizePromptText(body.prompt, 16000);
+    const systemPrompt = sanitizePromptText(body.systemPrompt, 4000);
+    const model = sanitizePromptText(body.model, 80) || 'gpt-4o-mini';
+    const jsonMode = Boolean(body.jsonMode);
+    const disabledSet = new Set(
+      Array.isArray(body.disabledKeySlots) ? body.disabledKeySlots.map(String) : []
+    );
+
+    if (!prompt || prompt.length < 2) {
+      res.status(400).json({ error: 'Prompt OpenAI wajib diisi.' });
+      return;
+    }
+
+    try {
+      const result = await sharedAiKeyPool.executeAcrossSmartPool({
+        preferredProvider: 'openai',
+        allowCrossProviderFailover: true,
+        disabledSlots: disabledSet,
+        systemPrompt: systemPrompt || undefined,
+        userPrompt: prompt,
+        jsonMode,
+      });
+      res.json({
+        ok: true,
+        provider: result.provider,
+        engine: result.engine,
+        slotId: result.slotId,
+        model: result.model,
+        text: result.text,
+      });
+    } catch (err: unknown) {
+      const status = Number((err as { status?: number })?.status || 502);
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungi OpenAI/Smart AI proxy.';
+      res.status(status >= 400 && status < 600 ? status : 502).json({ error: msg });
+    }
+  });
+
+  app.post('/api/ai/claude/messages', async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const prompt = sanitizePromptText(body.prompt, 16000);
+    const systemPrompt = sanitizePromptText(body.systemPrompt, 4000);
+    const disabledSet = new Set(
+      Array.isArray(body.disabledKeySlots) ? body.disabledKeySlots.map(String) : []
+    );
+
+    if (!prompt || prompt.length < 2) {
+      res.status(400).json({ error: 'Prompt Claude AI wajib diisi.' });
+      return;
+    }
+
+    try {
+      const result = await sharedAiKeyPool.executeAcrossSmartPool({
+        preferredProvider: 'claude',
+        allowCrossProviderFailover: true,
+        disabledSlots: disabledSet,
+        systemPrompt: systemPrompt || undefined,
+        userPrompt: prompt,
+      });
+      res.json({
+        ok: true,
+        provider: result.provider,
+        engine: result.engine,
+        slotId: result.slotId,
+        model: result.model,
+        text: result.text,
+      });
+    } catch (err: unknown) {
+      const status = Number((err as { status?: number })?.status || 502);
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungi Claude/Smart AI proxy.';
+      res.status(status >= 400 && status < 600 ? status : 502).json({ error: msg });
+    }
+  });
+
+  app.post('/api/agent/orchestrate', async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const command = sanitizePromptText(body.command, 1500);
+    const posts = Array.isArray(body.posts) ? (body.posts as ErlanggaCmsPost[]) : [];
+    const activePostId = sanitizePromptText(body.activePostId, 128) || undefined;
+    const allowCrossProviderFailover = body.allowCrossProviderFailover !== false;
+    const disabledSet = new Set(
+      Array.isArray(body.disabledKeySlots) ? body.disabledKeySlots.map(String) : []
+    );
+
+    if (!command || command.length < 4) {
+      res.status(400).json({ error: 'Perintah untuk Kepala Agen AI CMS wajib diisi (minimal 4 karakter).' });
+      return;
+    }
+    if (posts.length === 0 && !/\b(fase\s*f|buku\s*[1-5]|45\s*bab|kerangka\s*kurikulum)\b/i.test(command)) {
+      res.status(400).json({ error: 'Daftar bab CMS tidak boleh kosong.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    const emit = (event: unknown) => {
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify(event)}\n`);
+      }
+    };
+
+    try {
+      await runMultiAgentOrchestration({
+        command,
+        posts,
+        activePostId,
+        disabledSlots: disabledSet,
+        allowCrossProviderFailover,
+        svgSystemInstruction: SYSTEM_INSTRUCTION,
+        scopeSvgDefsIds,
+        signal: abortController.signal,
+        emit,
+      });
+    } catch (err: unknown) {
+      emit({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Kepala Agen AI CMS mengalami kegagalan eksekusi.',
+      });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
   });
 
   app.post('/api/svg-theory', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    if (!sharedAiKeyPool.hasAnyConfiguredKey('gemini')) {
       res.status(503).json({
         error:
-          'GEMINI_API_KEY belum dikonfigurasi di server. Buka Settings > Secrets pada AI Studio lalu tambahkan GEMINI_API_KEY agar generator SVG AI dapat dijalankan.',
+          'GEMINI_KEY_1 / GEMINI_API_KEY belum dikonfigurasi di server. Buka Settings > Secrets pada AI Studio.',
       });
       return;
     }
@@ -750,50 +1071,14 @@ async function startServer() {
       .join('\n\n');
 
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-
-      const { result: response } = await generateTheoryWithModelFallback(ai, userPrompt);
-
-      const rawText = response.text?.trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'Model AI tidak mengembalikan konten. Silakan coba ulangi.' });
-        return;
-      }
-
-      let parsed: {
-        conceptSummary?: string;
-        diagramType?: string;
-        caption?: string;
-        svgCode?: string;
-      };
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        res.status(502).json({ error: 'Respons AI bukan JSON yang valid. Silakan coba buat ulang.' });
-        return;
-      }
-
-      if (!parsed.svgCode) {
-        res.status(502).json({ error: 'Respons AI belum menyertakan kode SVG. Silakan coba lagi.' });
-        return;
-      }
-
-      const sanitized = sanitizeTheorySvg(parsed.svgCode);
-      const uniqueSvg = scopeSvgDefsIds(sanitized.svg);
+      const { result: svgResult } = await generateTheoryWithModelFallback(userPrompt);
 
       res.json({
-        conceptSummary: (parsed.conceptSummary || '').trim() || `Diagram konsep ${title}`,
-        diagramType: (parsed.diagramType || '').trim() || 'Diagram Konseptual',
-        caption: (parsed.caption || '').trim() || `Ilustrasi konsep ${title}`,
-        svg: uniqueSvg,
-        viewBox: sanitized.viewBox,
+        conceptSummary: svgResult.conceptSummary || `Diagram konsep ${title}`,
+        diagramType: svgResult.diagramType || 'Diagram Konseptual',
+        caption: svgResult.caption || `Ilustrasi konsep ${title}`,
+        svg: svgResult.svg,
+        viewBox: svgResult.viewBox,
       });
     } catch (err: unknown) {
       sendGeminiErrorResponse(res, 'api/svg-theory', err, 'Gagal menghasilkan SVG dari AI');
@@ -801,11 +1086,10 @@ async function startServer() {
   });
 
   app.post('/api/svg-theory/analyze', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    if (!sharedAiKeyPool.hasAnyConfiguredKey('gemini')) {
       res.status(503).json({
         error:
-          'GEMINI_API_KEY belum dikonfigurasi di server. Buka Settings > Secrets pada AI Studio lalu tambahkan GEMINI_API_KEY.',
+          'GEMINI_KEY_1 / GEMINI_API_KEY belum dikonfigurasi di server. Buka Settings > Secrets pada AI Studio.',
       });
       return;
     }
@@ -834,7 +1118,6 @@ async function startServer() {
 
     try {
       const { payload } = await runArticleAnalysisPlan({
-        apiKey,
         title,
         category,
         rawArticle,
@@ -977,10 +1260,9 @@ async function startServer() {
         return;
       }
 
-      const apiKey = process.env.GEMINI_API_KEY?.trim();
-      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      if (!sharedAiKeyPool.hasAnyConfiguredKey('gemini')) {
         res.status(503).json({
-          error: 'GEMINI_API_KEY belum dikonfigurasi di server.',
+          error: 'GEMINI_KEY_1 / GEMINI_API_KEY belum dikonfigurasi di server.',
         });
         return;
       }
@@ -988,15 +1270,6 @@ async function startServer() {
       let pending = !refresh ? inFlightAutoSvg.get(cacheKey) : undefined;
       if (!pending) {
         pending = (async (): Promise<AutoSvgCachedEntry> => {
-          const ai = new GoogleGenAI({
-            apiKey,
-            httpOptions: {
-              headers: {
-                'User-Agent': 'aistudio-build',
-              },
-            },
-          });
-
           const effectiveMaxConsolidated =
             extracted.imageCount <= 0
               ? 1
@@ -1007,7 +1280,6 @@ async function startServer() {
             extracted.imageCount === 0 ? 'recommended' : scope;
 
           const { payload: plan, modelUsed: planModel } = await runArticleAnalysisPlan({
-            apiKey,
             title: extracted.title,
             category: extracted.suggestedCategory,
             rawArticle: extracted.postBodyHtml,
@@ -1038,20 +1310,8 @@ async function startServer() {
                   '\nBuat diagram konseptual teknis terbaik dalam format JSON sesuai skema. Pastikan semua teks muat nyaman di dalam kotak dan tidak ada garis yang menabrak huruf.',
                 ].join('\n\n');
 
-                const { result: svgResp, modelUsed } = await generateTheoryWithModelFallback(ai, userPrompt);
+                const { result: svgResult, modelUsed } = await generateTheoryWithModelFallback(userPrompt);
                 lastModelUsed = modelUsed;
-                const rawJson = svgResp.text?.trim();
-                if (!rawJson) return null;
-                let parsedSvg: { caption?: string; svgCode?: string } = {};
-                try {
-                  parsedSvg = JSON.parse(rawJson);
-                } catch {
-                  return null;
-                }
-                if (!parsedSvg.svgCode) return null;
-
-                const sanitized = sanitizeTheorySvg(parsedSvg.svgCode);
-                const uniqueSvg = scopeSvgDefsIds(sanitized.svg);
 
                 return {
                   id: slot.id,
@@ -1059,10 +1319,10 @@ async function startServer() {
                   sectionHeading: slot.sectionHeading,
                   diagramTitle: slot.diagramTitle,
                   diagramStyle: slot.diagramStyle,
-                  caption: (parsedSvg.caption || '').trim() || `Ilustrasi konsep ${slot.diagramTitle}`,
+                  caption: svgResult.caption || `Ilustrasi konsep ${slot.diagramTitle}`,
                   replaceImageIndices: slot.replaceImageIndices || [],
                   insertAfterHint: slot.insertAfterHint || '',
-                  svg: uniqueSvg,
+                  svg: svgResult.svg,
                 } satisfies AutoSvgReplacementItem;
               })
             );
@@ -1122,11 +1382,10 @@ async function startServer() {
   });
 
   app.post('/api/svg-theory/polish-pro', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    if (!sharedAiKeyPool.hasAnyConfiguredKey('gemini')) {
       res.status(503).json({
         error:
-          'GEMINI_API_KEY belum dikonfigurasi di server. Buka Settings > Secrets pada AI Studio lalu tambahkan GEMINI_API_KEY.',
+          'GEMINI_KEY_1 / GEMINI_API_KEY belum dikonfigurasi di server. Buka Settings > Secrets pada AI Studio.',
       });
       return;
     }
@@ -1190,20 +1449,12 @@ async function startServer() {
       .join('\n\n');
 
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-
-      const { result: response } = await callGeminiWithModelFallback('api/svg-theory/polish-pro', (modelName) =>
-        ai.models.generateContent({
+      const { result: parsed } = await callGeminiWithModelFallback('api/svg-theory/polish-pro', async (ai, modelName) => {
+        const response = await ai.models.generateContent({
           model: modelName,
           contents: userPrompt,
           config: {
+            ...buildCmsThinkingAndTokenConfig(modelName, 8192),
             systemInstruction: POLISH_PRO_SYSTEM_INSTRUCTION,
             responseMimeType: 'application/json',
             responseSchema: {
@@ -1223,22 +1474,17 @@ async function startServer() {
               required: ['polishedMaskedHtml', 'summaryOfFixes'],
             },
           },
-        })
-      );
-
-      const rawText = response.text?.trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'Model AI tidak mengembalikan hasil perbaikan HTML.' });
-        return;
-      }
-
-      let parsed: { polishedMaskedHtml?: string; summaryOfFixes?: string[] };
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        res.status(502).json({ error: 'Respons perbaikan HTML AI bukan JSON valid.' });
-        return;
-      }
+        });
+        const rawText = assertValidFinishAndText(
+          response,
+          'Model AI tidak mengembalikan hasil perbaikan HTML.',
+          'Hasil perbaikan HTML terlalu panjang sehingga terpotong.'
+        );
+        return parseStructuredJsonObject<{ polishedMaskedHtml?: string; summaryOfFixes?: string[] }>(
+          rawText,
+          'Respons perbaikan HTML AI bukan JSON valid.'
+        );
+      });
 
       let safeMasked = sanitizeAiPolishedMaskedHtml(parsed.polishedMaskedHtml || '');
       if (!safeMasked || safeMasked.length < 40) {
@@ -1291,6 +1537,1579 @@ async function startServer() {
     }
   });
 
+  // ========================================================
+  // SIMONMURD AI CMS ENDPOINTS (QA AUDIT, TARGETED EDIT, STRUCTURE, ON-DEMAND RASTER)
+  // ========================================================
+
+  async function callCmsModelWithPreferredFallback<T>(
+    routeTag: string,
+    preferredModel: string,
+    invokeWithModel: (ai: GoogleGenAI, modelName: string) => Promise<T>
+  ): Promise<{ result: T; modelUsed: string }> {
+    const candidates = [preferredModel, PRIMARY_TEXT_MODEL, FALLBACK_TEXT_MODEL].filter(
+      (m, idx, arr) => arr.indexOf(m) === idx
+    );
+    let lastError: unknown;
+    let cooldownError: unknown;
+    for (const modelName of candidates) {
+      const cooldown = dailyExhaustedModels.get(modelName);
+      if (cooldown && cooldown.until > Date.now()) {
+        cooldownError = cooldown.lastError;
+        continue;
+      }
+      try {
+        const { result } = await sharedAiKeyPool.executeWithRotation({
+          provider: 'gemini',
+          onFailover: (trace) => console.warn(`[${routeTag}:${modelName}] ${trace.message}`),
+          runner: ({ apiKey }) =>
+            callGeminiWithRetry(() => invokeWithModel(createGeminiClient(apiKey), modelName)),
+        });
+        return { result, modelUsed: modelName };
+      } catch (err) {
+        lastError = err;
+        if (isDailyQuotaExhausted(err)) {
+          markModelDailyExhausted(modelName, err);
+        }
+        const msg = String((err as { message?: string })?.message || '');
+        const status = Number((err as { status?: number })?.status || 0);
+        if (!isQuotaOrUnavailableError(err) && status !== 404 && !/not found/i.test(msg)) {
+          throw err;
+        }
+        console.warn(`[${routeTag}] Model ${modelName} tidak tersedia / kuota penuh pada seluruh slot aktif, mencoba fallback berikutnya...`);
+      }
+    }
+    if (lastError !== undefined) {
+      throw lastError;
+    }
+    if (cooldownError !== undefined) {
+      throw cooldownError;
+    }
+    const quotaErr = new Error('Kuota Gemini API harian sementara penuh. Silakan coba beberapa saat lagi.') as Error & {
+      status: number;
+    };
+    quotaErr.status = 429;
+    throw quotaErr;
+  }
+
+  app.post('/api/cms/audit-qa', async (req, res) => {
+    const reqBody = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null;
+    const rawBloggerPost =
+      reqBody?.rawBloggerPost && typeof reqBody.rawBloggerPost === 'object'
+        ? (reqBody.rawBloggerPost as {
+            id?: string;
+            title?: string;
+            url?: string;
+            labels?: string[];
+            contentHtml?: string;
+          })
+        : null;
+    const postDataCandidate = reqBody
+      ? reqBody.postData && typeof reqBody.postData === 'object'
+        ? reqBody.postData
+        : 'meta' in reqBody
+        ? reqBody
+        : null
+      : null;
+
+    if (!postDataCandidate && !rawBloggerPost) {
+      res.status(400).json({ error: 'Payload postData atau rawBloggerPost wajib dikirim.' });
+      return;
+    }
+
+    const postData = postDataCandidate ? (postDataCandidate as ErlanggaCmsPost) : null;
+    const deterministic = postData
+      ? runDeterministicErlanggaAudit(postData)
+      : { completedRubrics: 0, totalRubrics: 0, notes: [] as ErlanggaAuditNote[] };
+    const baseReport: ProBloggerAuditReport = postData
+      ? buildProBloggerAuditReport(postData)
+      : auditRawBloggerPostHtml({
+          id: String(rawBloggerPost?.id || 'raw'),
+          title: String(rawBloggerPost?.title || 'Artikel Blogger'),
+          url: String(rawBloggerPost?.url || ''),
+          labels: Array.isArray(rawBloggerPost?.labels) ? rawBloggerPost.labels.map(String) : [],
+          contentHtml: String(rawBloggerPost?.contentHtml || ''),
+        });
+
+    if (!sharedAiKeyPool.hasAnyConfiguredKey('gemini')) {
+      res.status(503).json({
+        error: 'GEMINI_KEY_1 / GEMINI_API_KEY belum dikonfigurasi pada Settings > Secrets.',
+      });
+      return;
+    }
+
+    try {
+
+      const auditSubject = postData
+        ? {
+            mode: 'structured_cms',
+            meta: postData.meta,
+            pendahuluan: postData.pendahuluan,
+            sub_bab: postData.sub_bab.map((s) => ({
+              kode_sub: s.kode_sub,
+              judul_sub: s.judul_sub,
+              uraian_text: stripHtmlToTheoryText(s.uraian_html).slice(0, 1800),
+              info_tik: s.info_tik,
+              arti_kata: s.arti_kata,
+              contoh_soal: s.contoh_soal,
+              zona_aktivitas: s.zona_aktivitas,
+            })),
+            rangkuman: postData.rangkuman,
+            ulangan_akhir: {
+              pilihan_ganda: postData.ulangan_akhir.pilihan_ganda.map((q) => ({
+                nomor: q.nomor,
+                pertanyaan: q.pertanyaan,
+                opsi: q.opsi,
+                kunci: q.kunci,
+              })),
+              esai: postData.ulangan_akhir.esai.map((e) => ({ nomor: e.nomor, pertanyaan: e.pertanyaan })),
+              praktik: postData.ulangan_akhir.praktik,
+            },
+            visual_assets: postData.visual_assets.map((v) => ({
+              id: v.id,
+              placement: v.placement,
+              target_sub_kode: v.target_sub_kode || '',
+              type: v.type,
+              judul: v.judul,
+              caption: v.caption,
+            })),
+            detected_media_audit: baseReport.mediaAudit.map((m) => ({
+              title: m.title,
+              section: m.sectionLabel,
+              statusLabel: m.statusLabel,
+              reasons: m.reasons,
+            })),
+          }
+        : {
+            mode: 'raw_blogger_readonly',
+            id: String(rawBloggerPost?.id || ''),
+            title: String(rawBloggerPost?.title || ''),
+            url: String(rawBloggerPost?.url || ''),
+            labels: Array.isArray(rawBloggerPost?.labels) ? rawBloggerPost.labels : [],
+            plainTextExcerpt: stripHtmlToTheoryText(String(rawBloggerPost?.contentHtml || '')).slice(0, 6500),
+            detected_media_audit: baseReport.mediaAudit.map((m) => ({
+              title: m.title,
+              srcPreview: m.srcPreview,
+              altText: m.altText,
+              statusLabel: m.statusLabel,
+              reasons: m.reasons,
+            })),
+          };
+
+      const { result: parsedAudit, modelUsed } = await callCmsModelWithPreferredFallback(
+        'api/cms/audit-qa',
+        PRIMARY_TEXT_MODEL,
+        async (ai, modelName) => {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents:
+              `Lakukan audit editorial komprehensif sebagai Senior Pro Blogger, SEO Editor, dan Visual & Curriculum Auditor untuk blog edukasi kejuruan SMK (TJKT / TKJ / Koding & KA, standar simonmurd.com).\n` +
+              `Periksa: (1) keterbacaan & struktur heading H2/H3, paragraf pendek, poin/tabel ringkas, judul SEO, meta description, label; ` +
+              `(2) kualitas media & gambar (potensi buram/low-res, alt kosong, ukuran >800px, bagian teknis Topologi/VLAN/K3LH/Alur yang butuh SVG/diagram dengan label [PERLU UPGRADE GAMBAR] / [PERLU KOMPRESI/RESIZE]); ` +
+              `(3) keakuratan teknis materi TJKT/KKA, kelengkapan rubrik (termasuk Contoh Kasus & Penyelesaian), dan kesesuaian soal evaluasi & kunci jawaban.\n\n` +
+              JSON.stringify(auditSubject),
+            config: {
+              ...buildCmsThinkingAndTokenConfig(modelName, 4096),
+              systemInstruction:
+                'Anda adalah Senior Pro Blogger, SEO Editor, dan Visual & Curriculum Auditor khusus blog edukasi kejuruan TJKT/TKJ/Koding & KA (simonmurd.com). Berikan audit terstruktur, jujur, tajam, dan siap ditindaklanjuti dalam JSON sesuai skema. Kelompokkan tiap temuan ke category: visual, seo_structure, atau curriculum_quiz; dan tentukan quick_target: visuals (jika perbaikan gambar/SVG/kompresi) atau editor (jika perbaikan teks/heading/SEO/soal). Jangan mengarang URL baru.',
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  overallSummary: {
+                    type: Type.STRING,
+                    description: 'Ringkasan editorial kelayakan tayang, kekuatan artikel, dan prioritas perbaikan dalam 2-3 kalimat Bahasa Indonesia.',
+                  },
+                  scoreAdjustment: {
+                    type: Type.NUMBER,
+                    description: 'Penyesuaian skor (-10 sampai +10) terhadap skor dasar kelayakan publikasi.',
+                  },
+                  missingDiagramSuggestions: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Daftar sub-bagian teknis (mis. Topologi, VLAN, K3LH, Alur Kerja) yang butuh diagram SVG atau ilustrasi tambahan.',
+                  },
+                  findings: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        severity: { type: Type.STRING, description: 'critical, warning, atau info' },
+                        category: { type: Type.STRING, description: 'visual, seo_structure, atau curriculum_quiz' },
+                        section: { type: Type.STRING, description: 'Misal: Sub-Bab B, Media Artikel, Metadata SEO, Ulangan Akhir' },
+                        message: { type: Type.STRING, description: 'Masalah spesifik yang ditemukan (sertakan [PERLU UPGRADE GAMBAR] atau [PERLU KOMPRESI/RESIZE] bila terkait gambar).' },
+                        suggested_fix: { type: Type.STRING, description: 'Saran perbaikan konkret untuk Editor Terstruktur atau Studio Visual.' },
+                        quick_target: { type: Type.STRING, description: 'visuals atau editor' },
+                      },
+                      required: ['severity', 'category', 'section', 'message', 'suggested_fix', 'quick_target'],
+                    },
+                  },
+                },
+                required: ['overallSummary', 'findings'],
+              },
+            },
+          });
+
+          const raw = assertValidFinishAndText(
+            response,
+            'AI tidak mengembalikan hasil audit. Silakan ulangi.',
+            'Hasil audit terlalu panjang sehingga terpotong.'
+          );
+          return parseStructuredJsonObject<{
+            overallSummary?: string;
+            scoreAdjustment?: number;
+            missingDiagramSuggestions?: string[];
+            findings?: Array<{
+              severity?: string;
+              category?: string;
+              section?: string;
+              message?: string;
+              suggested_fix?: string;
+              quick_target?: string;
+            }>;
+          }>(raw, 'Format JSON hasil Audit QA tidak valid.');
+        }
+      );
+
+      let aiNotes: ErlanggaAuditNote[] = [];
+      let overallSummary = 'Audit Senior Pro Blogger, SEO, Visual & Kurikulum selesai dijalankan.';
+      let scoreDelta = 0;
+      let aiDiagramSuggestions: string[] = [];
+
+      if (parsedAudit) {
+        const parsed = parsedAudit;
+        if (parsed.overallSummary) overallSummary = sanitizePromptText(parsed.overallSummary, 550);
+        if (typeof parsed.scoreAdjustment === 'number' && Number.isFinite(parsed.scoreAdjustment)) {
+          scoreDelta = Math.max(-10, Math.min(10, Math.round(parsed.scoreAdjustment)));
+        }
+        if (Array.isArray(parsed.missingDiagramSuggestions)) {
+          aiDiagramSuggestions = parsed.missingDiagramSuggestions
+            .map((s) => sanitizePromptText(s, 220))
+            .filter(Boolean)
+            .slice(0, 6);
+        }
+        if (Array.isArray(parsed.findings)) {
+          aiNotes = parsed.findings.slice(0, 14).map((f, idx) => {
+            const cat: AuditNoteCategory =
+              f.category === 'visual' || f.category === 'seo_structure' ? f.category : 'curriculum_quiz';
+            const quickTarget: 'visuals' | 'editor' =
+              f.quick_target === 'visuals' || cat === 'visual' ? 'visuals' : 'editor';
+            return {
+              id: `ai-qa-${Date.now()}-${idx + 1}`,
+              severity:
+                f.severity === 'critical' || f.severity === 'info' ? f.severity : 'warning',
+              category: cat,
+              section: sanitizePromptText(f.section, 80) || 'Materi',
+              message: sanitizePromptText(f.message, 340),
+              suggested_fix: sanitizePromptText(f.suggested_fix, 340),
+              quick_target: quickTarget,
+              resolved: false,
+            };
+          });
+        }
+      }
+
+      const visualsAndMedia = [
+        ...baseReport.groupedIssues.visualsAndMedia,
+        ...aiNotes.filter((n) => n.category === 'visual'),
+      ].slice(0, 12);
+      const contentAndSeo = [
+        ...baseReport.groupedIssues.contentAndSeo,
+        ...aiNotes.filter((n) => n.category === 'seo_structure'),
+      ].slice(0, 12);
+      const curriculumAndQuiz = [
+        ...baseReport.groupedIssues.curriculumAndQuiz,
+        ...aiNotes.filter((n) => !n.category || n.category === 'curriculum_quiz'),
+      ].slice(0, 12);
+
+      const finalScore = Math.max(0, Math.min(100, baseReport.publicationScore + scoreDelta));
+      const report: ProBloggerAuditReport = {
+        ...baseReport,
+        publicationScore: finalScore,
+        groupedIssues: {
+          visualsAndMedia,
+          contentAndSeo,
+          curriculumAndQuiz,
+        },
+        missingDiagramSuggestions: Array.from(
+          new Set([...baseReport.missingDiagramSuggestions, ...aiDiagramSuggestions])
+        ).slice(0, 8),
+        overallSummary,
+        auditedAt: new Date().toISOString(),
+      };
+
+      const mergedNotes = [...visualsAndMedia, ...contentAndSeo, ...curriculumAndQuiz].slice(0, 24);
+
+      res.json({
+        ok: true,
+        modelUsed,
+        overallSummary,
+        completedRubrics: deterministic.completedRubrics,
+        totalRubrics: deterministic.totalRubrics,
+        report,
+        auditNotes: mergedNotes,
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(res, 'api/cms/audit-qa', err, 'Gagal menjalankan Audit QA AI');
+    }
+  });
+
+  const createSubBabSchema = (requireAll: boolean) => ({
+    type: Type.OBJECT,
+    properties: {
+      kode_sub: { type: Type.STRING, description: 'Kode huruf sub-bab, mis. A, B, C, atau D.' },
+      judul_sub: { type: Type.STRING, description: 'Judul sub-bab.' },
+      uraian_html: {
+        type: Type.STRING,
+        description: 'Konten HTML semantik bersih (<p>, <h3>, <ul>, <ol>, <li>, <table>, <strong>, <em>, <code>, <sup>).',
+      },
+      info_tik: { type: Type.STRING, description: 'Fakta singkat Info TIK relevan.' },
+      arti_kata: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            istilah: { type: Type.STRING },
+            definisi: { type: Type.STRING },
+          },
+          required: ['istilah', 'definisi'],
+        },
+      },
+      contoh_soal: {
+        type: Type.OBJECT,
+        properties: {
+          soal: { type: Type.STRING },
+          penyelesaian: { type: Type.STRING },
+        },
+      },
+      zona_aktivitas: {
+        type: Type.OBJECT,
+        properties: {
+          uji_pengetahuan: { type: Type.ARRAY, items: { type: Type.STRING } },
+          praktikum: { type: Type.ARRAY, items: { type: Type.STRING } },
+          eksperimen: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+      },
+    },
+    required: requireAll
+      ? ['kode_sub', 'judul_sub', 'uraian_html', 'info_tik', 'arti_kata', 'contoh_soal', 'zona_aktivitas']
+      : ['kode_sub'],
+  });
+
+  const ERLANGGA_POST_SCHEMA_PROPERTIES = {
+    meta: {
+      type: Type.OBJECT,
+      properties: {
+        nomor_bab: { type: Type.STRING },
+        judul_bab: { type: Type.STRING },
+        mapel: { type: Type.STRING },
+        kd_pengetahuan: { type: Type.STRING },
+        kd_keterampilan: { type: Type.STRING },
+        labels: { type: Type.ARRAY, items: { type: Type.STRING } },
+        seo_description: { type: Type.STRING },
+      },
+    },
+    pendahuluan: {
+      type: Type.OBJECT,
+      properties: {
+        teks_pengantar: { type: Type.STRING },
+        pertanyaan_pemantik: { type: Type.STRING },
+      },
+    },
+    rangkuman: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+    ulangan_akhir: {
+      type: Type.OBJECT,
+      properties: {
+        pilihan_ganda: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              nomor: { type: Type.INTEGER },
+              pertanyaan: { type: Type.STRING },
+              opsi: { type: Type.ARRAY, items: { type: Type.STRING } },
+              kunci: { type: Type.STRING },
+              pembahasan: { type: Type.STRING },
+            },
+            required: ['nomor', 'pertanyaan', 'opsi', 'kunci', 'pembahasan'],
+          },
+        },
+        esai: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              nomor: { type: Type.INTEGER },
+              pertanyaan: { type: Type.STRING },
+              kunci_jawaban: { type: Type.STRING },
+              rubrik_penilaian: { type: Type.STRING },
+            },
+            required: ['nomor', 'pertanyaan', 'kunci_jawaban'],
+          },
+        },
+        praktik: { type: Type.STRING },
+        praktik_detail: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              nomor: { type: Type.INTEGER },
+              judul: { type: Type.STRING },
+              instruksi: { type: Type.STRING },
+              panduan_kerja: { type: Type.STRING },
+              rubrik_penilaian: { type: Type.STRING },
+            },
+            required: ['nomor', 'judul', 'instruksi', 'panduan_kerja', 'rubrik_penilaian'],
+          },
+        },
+      },
+    },
+  };
+
+  async function generateBankSoalWithAi(params: {
+    routeTag: string;
+    mapel: string;
+    judulBab: string;
+    materialDigest: string;
+    difficultyFocus?: string;
+  }) {
+    const { routeTag, mapel, judulBab, materialDigest, difficultyFocus = 'standar_smk' } = params;
+    const difficultyDirective =
+      difficultyFocus === 'hots_analisis'
+        ? 'Fokus HOTS (C4-C6): prioritaskan soal analisis studi kasus, troubleshooting, perhitungan, dan evaluasi keputusan teknis.'
+        : difficultyFocus === 'praktik_industri'
+        ? 'Fokus Praktik Industri / Lab SMK: tekankan SOP konfigurasi nyata, keselamatan kerja, alat ukur/perintah CLI, dan skenario bengkel.'
+        : 'Fokus Standar SMK Kurikulum Merdeka: seimbang antara pemahaman konsep inti (C2), aplikasi teknis (C3), dan analisis kasus (C4).';
+
+    const { result: parsedSoal, modelUsed } = await callCmsModelWithPreferredFallback(
+      routeTag,
+      PRIMARY_TEXT_MODEL,
+      async (ai, modelName) => {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents:
+            `Susun Bank Soal lengkap & dinamis dalam Bahasa Indonesia yang akurat secara teknis.\n` +
+            `Mata Pelajaran: ${mapel}\nJudul Bab: ${judulBab}\n` +
+            `${difficultyDirective}\n\n` +
+            `SUMBER MATERI / KONTEKS:\n${materialDigest.slice(0, 18000)}`,
+          config: {
+            ...buildCmsThinkingAndTokenConfig(modelName, 8192),
+            systemInstruction:
+              'Anda adalah Penyusun Asesmen & Penulis Modul Ajar SMK Kejuruan (TJKT, TKJ, ASJ, TJKN, KJD, Keamanan Jaringan, Pemrograman Web, Koding & Kecerdasan Artifisial, DDPK, standar Simonmurd / blog simonmurd.com). ' +
+              'Berdasarkan konteks materi yang diberikan, susun evaluasi lengkap dengan struktur WAJIB: ' +
+              '(1) pilihan_ganda: TEPAT 10 soal bernomor 1..10, masing-masing memiliki TEPAT 5 opsi jawaban (a, b, c, d, e ditulis sebagai teks opsi bersih TANPA awalan huruf "a. "), kunci tepat satu huruf ("a"|"b"|"c"|"d"|"e") yang bervariasi merata, dan pembahasan singkat padat; ' +
+              '(2) esai: TEPAT 5 soal uraian tingkat pemahaman, analisis, dan penerapan bernomor 1..5 beserta kunci_jawaban rinci dan rubrik_penilaian (kriteria skor 1-4 atau bobot poin); ' +
+              '(3) praktik_detail: TEPAT 2 tugas proyek/praktik aplikatif bernomor 1..2 sesuai konteks topik, masing-masing memiliki judul, instruksi jelas untuk siswa, panduan_kerja langkah demi langkah, dan rubrik_penilaian terukur. ' +
+              'Gunakan kalimat orisinal, istilah teknis akurat, dan pastikan seluruh field terisi ringkas namun padat.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                ringkasan_cakupan: {
+                  type: Type.STRING,
+                  description: 'Ringkasan 1-2 kalimat topik/kompetensi yang diujikan pada paket bank soal.',
+                },
+                pilihan_ganda: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      nomor: { type: Type.INTEGER },
+                      pertanyaan: { type: Type.STRING },
+                      opsi: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                        description: 'Tepat 5 opsi jawaban bersih tanpa awalan huruf a./b.',
+                      },
+                      kunci: { type: Type.STRING, description: 'Satu huruf: a, b, c, d, atau e' },
+                      pembahasan: { type: Type.STRING },
+                    },
+                    required: ['nomor', 'pertanyaan', 'opsi', 'kunci', 'pembahasan'],
+                  },
+                },
+                esai: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      nomor: { type: Type.INTEGER },
+                      pertanyaan: { type: Type.STRING },
+                      kunci_jawaban: { type: Type.STRING },
+                      rubrik_penilaian: { type: Type.STRING },
+                    },
+                    required: ['nomor', 'pertanyaan', 'kunci_jawaban', 'rubrik_penilaian'],
+                  },
+                },
+                praktik_detail: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      nomor: { type: Type.INTEGER },
+                      judul: { type: Type.STRING },
+                      instruksi: { type: Type.STRING },
+                      panduan_kerja: { type: Type.STRING },
+                      rubrik_penilaian: { type: Type.STRING },
+                    },
+                    required: ['nomor', 'judul', 'instruksi', 'panduan_kerja', 'rubrik_penilaian'],
+                  },
+                },
+              },
+              required: ['ringkasan_cakupan', 'pilihan_ganda', 'esai', 'praktik_detail'],
+            },
+          },
+        });
+
+        const raw = assertValidFinishAndText(
+          response,
+          'Model AI tidak mengembalikan data bank soal.',
+          'Output bank soal terpotong oleh batas panjang AI. Coba lagi.'
+        );
+        return parseStructuredJsonObject<Record<string, unknown>>(
+          raw,
+          'Format JSON bank soal AI tidak valid. Silakan coba ulang.'
+        );
+      }
+    );
+
+    const normalized = normalizeGeneratedBankSoal(parsedSoal, judulBab);
+    return { ...normalized, modelUsed };
+  }
+
+  function buildPostDigestForQuiz(postData: ErlanggaCmsPost, extraNote = ''): string {
+    const subBabSummaries = (postData.sub_bab || []).map((sub) => ({
+      kode_sub: sub.kode_sub,
+      judul_sub: sub.judul_sub,
+      ringkasan: stripHtmlToTheoryText(sub.uraian_html).slice(0, 1400),
+      info_tik: sub.info_tik,
+    }));
+    return JSON.stringify({
+      meta: {
+        nomor_bab: postData.meta?.nomor_bab,
+        judul_bab: postData.meta?.judul_bab,
+        mapel: postData.meta?.mapel,
+        kd_pengetahuan: postData.meta?.kd_pengetahuan,
+        kd_keterampilan: postData.meta?.kd_keterampilan,
+      },
+      pendahuluan: postData.pendahuluan,
+      sub_bab: subBabSummaries,
+      rangkuman: postData.rangkuman,
+      ...(extraNote ? { catatan_tambahan: extraNote } : {}),
+    });
+  }
+
+  app.post('/api/cms/targeted-edit', async (req, res) => {
+    if (!sharedAiKeyPool.hasAnyConfiguredKey('gemini')) {
+      res.status(503).json({ error: 'GEMINI_KEY_1 / GEMINI_API_KEY belum dikonfigurasi pada Settings > Secrets.' });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const postData = body.postData as ErlanggaCmsPost | undefined;
+    const instruction = sanitizePromptText(body.instruction, 1500);
+
+    if (!postData || typeof postData !== 'object' || !postData.meta) {
+      res.status(400).json({ error: 'Data JSON bab tidak valid.' });
+      return;
+    }
+    if (!instruction || instruction.length < 5) {
+      res.status(400).json({ error: 'Instruksi revisi terarah wajib diisi.' });
+      return;
+    }
+
+    try {
+
+      const subList = Array.isArray(postData.sub_bab) ? postData.sub_bab : [];
+      const subMatch = instruction.match(/Sub[-\s]*Bab\s+([A-Z])\b/i);
+      const isLastSubTarget = /\bsub[-\s]*bab\s+terakhir\b/i.test(instruction);
+      const requestedCode = subMatch
+        ? subMatch[1].toUpperCase()
+        : isLastSubTarget && subList.length > 0
+        ? String(subList[subList.length - 1].kode_sub || 'A').toUpperCase()
+        : null;
+      const matchedSub =
+        (requestedCode
+          ? subList.find((s) => String(s.kode_sub || '').trim().toUpperCase() === requestedCode)
+          : undefined) || (subList.length === 1 ? subList[0] : undefined);
+
+      const asksQuiz = /\b(ulangan_akhir|ulangan akhir|pilihan_ganda|pilihan ganda|bank soal|esai|tugas praktik|soal evaluasi)\b/i.test(
+        instruction
+      );
+      const asksVisualCaption = /\b(caption|visual_caption|keterangan gambar|keterangan seluruh visual|visual aset)\b/i.test(
+        instruction
+      );
+      const asksContohKasus = /\b(contoh_soal|contoh soal|contoh kasus|studi kasus|penyelesaian)\b/i.test(
+        instruction
+      );
+      const asksSubContent =
+        Boolean(subMatch || isLastSubTarget) ||
+        /\b(uraian_html|uraian|paragraf|info_tik|info tik|arti_kata|arti kata|zona_aktivitas|zona aktivitas|readability|sub[-\s]*bab)\b/i.test(
+          instruction
+        );
+      const asksMetaOrSummary = /\b(judul_bab|judul seo|meta description|seo_description|labels|label|kd_pengetahuan|kd_keterampilan|pendahuluan|pemantik|rangkuman)\b/i.test(
+        instruction
+      );
+
+      // Fast path 1: Dedicated Bank Soal / Ulangan Akhir regeneration
+      if (asksQuiz && !asksSubContent && !asksContohKasus && !asksMetaOrSummary && !asksVisualCaption) {
+        const bankRes = await generateBankSoalWithAi({
+          routeTag: 'api/cms/targeted-edit',
+          mapel: postData.meta.mapel,
+          judulBab: postData.meta.judul_bab,
+          materialDigest: buildPostDigestForQuiz(postData, instruction),
+        });
+        const updatedPost = applyTargetedEditPatch(postData, {
+          ulangan_akhir: bankRes.ulanganAkhir,
+        });
+        res.json({
+          ok: true,
+          modelUsed: bankRes.modelUsed,
+          changeSummary: `Ulangan Akhir & Bank Soal diperbarui (${bankRes.ulanganAkhir.pilihan_ganda.length} PG, ${bankRes.ulanganAkhir.esai.length} Esai, ${bankRes.ulanganAkhir.praktik_detail?.length || 0} Praktik).`,
+          updatedPost,
+        });
+        return;
+      }
+
+      // Fast path 2: Contoh Kasus / Contoh Soal only (avoids sending full HTML/quiz & avoids RECITATION)
+      if (asksContohKasus && !asksQuiz && !asksVisualCaption && !/\b(uraian_html|paragraf|rangkuman|meta)\b/i.test(instruction)) {
+        const targetSub = matchedSub || subList[0];
+        if (!targetSub) {
+          res.status(400).json({ error: 'Bab belum memiliki sub-bab untuk ditambahkan contoh kasus.' });
+          return;
+        }
+        const topicExcerpt = stripHtmlToTheoryText(targetSub.uraian_html).slice(0, 1200);
+        const { result: parsedPatch, modelUsed } = await callCmsModelWithPreferredFallback(
+          'api/cms/targeted-edit',
+          PRIMARY_TEXT_MODEL,
+          async (ai, modelName) => {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents:
+                `Instruksi Guru: "${instruction}"\n\n` +
+                `Konteks Materi:\n` +
+                `- Mata Pelajaran: ${postData.meta.mapel}\n` +
+                `- Bab: ${postData.meta.nomor_bab} — ${postData.meta.judul_bab}\n` +
+                `- Kode Sub-Bab Target: ${targetSub.kode_sub}\n` +
+                `- Judul Sub-Bab: ${targetSub.judul_sub}\n` +
+                `- Ringkasan Topik: ${topicExcerpt}\n\n` +
+                `Buat 1 studi kasus nyata SMK TJKT yang ORISINAL dan spesifik (skenario bengkel/sekolah/jaringan baru) beserta langkah penyelesaian teknis yang terstruktur. Kembalikan kode_sub PERSIS "${targetSub.kode_sub}".`,
+              config: {
+                ...buildCmsThinkingAndTokenConfig(modelName, 2048),
+                systemInstruction:
+                  'Anda adalah Guru Produktif TJKT & Penulis Modul Simonmurd (simonmurd.com). Susun studi kasus lapangan yang orisinal, praktis, dan penyelesaian langkah-demi-langkah dalam Bahasa Indonesia yang jelas. Jangan menyalin teks contoh lama.',
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    changeSummary: { type: Type.STRING },
+                    sub_bab_updates: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          kode_sub: { type: Type.STRING },
+                          contoh_soal: {
+                            type: Type.OBJECT,
+                            properties: {
+                              soal: { type: Type.STRING },
+                              penyelesaian: { type: Type.STRING },
+                            },
+                            required: ['soal', 'penyelesaian'],
+                          },
+                        },
+                        required: ['kode_sub', 'contoh_soal'],
+                      },
+                    },
+                  },
+                  required: ['changeSummary', 'sub_bab_updates'],
+                },
+              },
+            });
+            const raw = assertValidFinishAndText(
+              response,
+              'AI tidak mengembalikan contoh kasus. Silakan coba lagi.',
+              'Output contoh kasus AI terpotong. Silakan coba lagi.'
+            );
+            return parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
+              raw,
+              'Format JSON contoh kasus AI tidak valid. Silakan ulangi.'
+            );
+          }
+        );
+
+        const normalizedUpdates = (parsedPatch.sub_bab_updates || []).map((u) => ({
+          ...u,
+          kode_sub: u.kode_sub || targetSub.kode_sub,
+        }));
+        const updatedPost = applyTargetedEditPatch(postData, {
+          sub_bab_updates:
+            normalizedUpdates.length > 0 ? normalizedUpdates : undefined,
+        });
+        res.json({
+          ok: true,
+          modelUsed,
+          changeSummary:
+            sanitizePromptText(parsedPatch.changeSummary, 400) ||
+            `Contoh kasus & penyelesaian Sub-Bab ${targetSub.kode_sub} diperbarui.`,
+          updatedPost,
+        });
+        return;
+      }
+
+      // Fast path 3: Visual Captions only
+      if (asksVisualCaption && !asksSubContent && !asksMetaOrSummary && !asksQuiz) {
+        const visualDigest = (postData.visual_assets || []).map((v) => ({
+          id: v.id,
+          placement: v.placement,
+          target_sub_kode: v.target_sub_kode || '',
+          judul: v.judul,
+          caption: v.caption,
+        }));
+        if (visualDigest.length === 0) {
+          res.status(400).json({ error: 'Belum ada aset visual pada bab ini untuk diperbarui caption-nya.' });
+          return;
+        }
+        const { result: parsedPatch, modelUsed } = await callCmsModelWithPreferredFallback(
+          'api/cms/targeted-edit',
+          PRIMARY_TEXT_MODEL,
+          async (ai, modelName) => {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents:
+                `Instruksi Guru: "${instruction}"\n` +
+                `Judul Bab: ${postData.meta.judul_bab} (${postData.meta.mapel})\n` +
+                `Daftar Sub-Bab: ${subList.map((s) => `${s.kode_sub}. ${s.judul_sub}`).join('; ')}\n` +
+                `Aset Visual:\n${JSON.stringify(visualDigest)}`,
+              config: {
+                ...buildCmsThinkingAndTokenConfig(modelName, 2048),
+                systemInstruction:
+                  'Perjelas judul dan caption aset visual agar deskriptif (>20 karakter) dan selaras dengan materi TJKT. Kembalikan visual_caption_updates berdasarkan id yang ada.',
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    changeSummary: { type: Type.STRING },
+                    visual_caption_updates: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          id: { type: Type.STRING },
+                          judul: { type: Type.STRING },
+                          caption: { type: Type.STRING },
+                          consistency_note: { type: Type.STRING },
+                        },
+                        required: ['id', 'caption'],
+                      },
+                    },
+                  },
+                  required: ['changeSummary', 'visual_caption_updates'],
+                },
+              },
+            });
+            const raw = assertValidFinishAndText(
+              response,
+              'AI tidak mengembalikan pembaruan caption visual.',
+              'Output pembaruan caption terpotong.'
+            );
+            return parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
+              raw,
+              'Format JSON pembaruan caption tidak valid.'
+            );
+          }
+        );
+
+        const updatedPost = applyTargetedEditPatch(postData, parsedPatch);
+        res.json({
+          ok: true,
+          modelUsed,
+          changeSummary:
+            sanitizePromptText(parsedPatch.changeSummary, 400) ||
+            'Caption aset visual diperbarui.',
+          updatedPost,
+        });
+        return;
+      }
+
+      // Fast path 4: Meta / Pendahuluan / Rangkuman only
+      if (asksMetaOrSummary && !asksSubContent && !asksContohKasus && !asksQuiz) {
+        const metaContext = {
+          meta: postData.meta,
+          pendahuluan: postData.pendahuluan,
+          rangkuman: postData.rangkuman,
+          ringkasan_sub_bab: subList.map((s) => ({
+            kode_sub: s.kode_sub,
+            judul_sub: s.judul_sub,
+            inti: stripHtmlToTheoryText(s.uraian_html).slice(0, 400),
+          })),
+        };
+        const { result: parsedPatch, modelUsed } = await callCmsModelWithPreferredFallback(
+          'api/cms/targeted-edit',
+          PRIMARY_TEXT_MODEL,
+          async (ai, modelName) => {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: `Instruksi Revisi Terarah dari Guru:\n"${instruction}"\n\nKonteks Bab:\n${JSON.stringify(metaContext)}`,
+              config: {
+                ...buildCmsThinkingAndTokenConfig(modelName, 3072),
+                systemInstruction:
+                  'Anda adalah Editor Kurikulum & SEO Simonmurd AI CMS (simonmurd.com). Perbarui HANYA bagian meta, pendahuluan, atau rangkuman yang diminta instruksi guru.',
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    changeSummary: { type: Type.STRING },
+                    meta: ERLANGGA_POST_SCHEMA_PROPERTIES.meta,
+                    pendahuluan: ERLANGGA_POST_SCHEMA_PROPERTIES.pendahuluan,
+                    rangkuman: ERLANGGA_POST_SCHEMA_PROPERTIES.rangkuman,
+                  },
+                  required: ['changeSummary'],
+                },
+              },
+            });
+            const raw = assertValidFinishAndText(
+              response,
+              'AI tidak mengembalikan hasil revisi metadata/rangkuman.',
+              'Output revisi metadata terpotong.'
+            );
+            return parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
+              raw,
+              'Format JSON revisi metadata tidak valid.'
+            );
+          }
+        );
+
+        const updatedPost = applyTargetedEditPatch(postData, parsedPatch);
+        res.json({
+          ok: true,
+          modelUsed,
+          changeSummary:
+            sanitizePromptText(parsedPatch.changeSummary, 400) ||
+            'Metadata / rangkuman bab diperbarui.',
+          updatedPost,
+        });
+        return;
+      }
+
+      // Fast path 5: Sub-Bab focused edit (single targeted sub-bab or sub-bab fields only, compact schema)
+      if (asksSubContent && !asksQuiz) {
+        const targetSubs = matchedSub ? [matchedSub] : subList;
+        const compactSubContext = {
+          meta: {
+            nomor_bab: postData.meta.nomor_bab,
+            judul_bab: postData.meta.judul_bab,
+            mapel: postData.meta.mapel,
+          },
+          sub_bab: targetSubs.map((s) => ({
+            kode_sub: s.kode_sub,
+            judul_sub: s.judul_sub,
+            uraian_html: s.uraian_html,
+            info_tik: s.info_tik,
+            arti_kata: s.arti_kata,
+            zona_aktivitas: s.zona_aktivitas,
+          })),
+        };
+
+        const { result: parsedPatch, modelUsed } = await callCmsModelWithPreferredFallback(
+          'api/cms/targeted-edit',
+          PRIMARY_TEXT_MODEL,
+          async (ai, modelName) => {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents:
+                `Instruksi Revisi Terarah dari Guru:\n"${instruction}"\n\n` +
+                `Data Sub-Bab Target:\n${JSON.stringify(compactSubContext)}`,
+              config: {
+                ...buildCmsThinkingAndTokenConfig(modelName, 6144),
+                systemInstruction:
+                  'Anda adalah Editor Kurikulum Simonmurd AI CMS (simonmurd.com). Kembalikan sub_bab_updates berisi kode_sub persis (mis. "A") dan HANYA field yang diminta diperbarui oleh instruksi guru. Gunakan HTML semantik bersih (<p>, <h3>, <ul>, <ol>, <li>, <table>, <strong>, <code>) tanpa inline style/script.',
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    changeSummary: { type: Type.STRING },
+                    sub_bab_updates: {
+                      type: Type.ARRAY,
+                      items: createSubBabSchema(false),
+                    },
+                  },
+                  required: ['changeSummary', 'sub_bab_updates'],
+                },
+              },
+            });
+            const raw = assertValidFinishAndText(
+              response,
+              'AI tidak mengembalikan hasil revisi sub-bab.',
+              'Hasil revisi sub-bab terlalu panjang sehingga terpotong. Persempit instruksi ke satu field saja.'
+            );
+            return parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
+              raw,
+              'Format JSON revisi sub-bab tidak valid. Silakan ulangi.'
+            );
+          }
+        );
+
+        const updatedPost = applyTargetedEditPatch(postData, parsedPatch);
+        res.json({
+          ok: true,
+          modelUsed,
+          changeSummary:
+            sanitizePromptText(parsedPatch.changeSummary, 400) ||
+            'Pembaruan sub-bab diterapkan.',
+          updatedPost,
+        });
+        return;
+      }
+
+      // General fallback: compact post digest (no duplicate sub_bab array, no bloated quiz options)
+      const compactGeneralPost = {
+        meta: postData.meta,
+        pendahuluan: postData.pendahuluan,
+        sub_bab: subList.map((s) => ({
+          kode_sub: s.kode_sub,
+          judul_sub: s.judul_sub,
+          uraian_ringkas: stripHtmlToTheoryText(s.uraian_html).slice(0, 1000),
+          info_tik: s.info_tik,
+          arti_kata: s.arti_kata,
+          zona_aktivitas: s.zona_aktivitas,
+        })),
+        rangkuman: postData.rangkuman,
+        visual_assets: (postData.visual_assets || []).map((v) => ({
+          id: v.id,
+          placement: v.placement,
+          target_sub_kode: v.target_sub_kode,
+          judul: v.judul,
+          caption: v.caption,
+        })),
+      };
+
+      const { result: parsedPatch, modelUsed } = await callCmsModelWithPreferredFallback(
+        'api/cms/targeted-edit',
+        PRIMARY_TEXT_MODEL,
+        async (ai, modelName) => {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents:
+              `Instruksi Revisi Terarah dari Guru:\n"${instruction}"\n\n` +
+              `Data JSON Bab Saat Ini (hanya kembalikan field yang berubah agar bagian lain tetap utuh):\n` +
+              JSON.stringify(compactGeneralPost),
+            config: {
+              ...buildCmsThinkingAndTokenConfig(modelName, 6144),
+              systemInstruction:
+                'Anda adalah Editor Kurikulum Simonmurd AI CMS (simonmurd.com). Lakukan AI Targeted Edit secara hemat & presisi: HANYA isi properti JSON yang benar-benar diminta instruksi guru. Untuk sub-bab gunakan sub_bab_updates dengan kode_sub persis ("A", "B", dst.).',
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  changeSummary: { type: Type.STRING },
+                  meta: ERLANGGA_POST_SCHEMA_PROPERTIES.meta,
+                  pendahuluan: ERLANGGA_POST_SCHEMA_PROPERTIES.pendahuluan,
+                  rangkuman: ERLANGGA_POST_SCHEMA_PROPERTIES.rangkuman,
+                  sub_bab_updates: {
+                    type: Type.ARRAY,
+                    items: createSubBabSchema(false),
+                  },
+                  visual_caption_updates: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        id: { type: Type.STRING },
+                        judul: { type: Type.STRING },
+                        caption: { type: Type.STRING },
+                        consistency_note: { type: Type.STRING },
+                      },
+                      required: ['id'],
+                    },
+                  },
+                },
+                required: ['changeSummary'],
+              },
+            },
+          });
+
+          const raw = assertValidFinishAndText(
+            response,
+            'AI tidak mengembalikan hasil revisi. Silakan coba lagi.',
+            'Hasil revisi terlalu panjang sehingga terpotong oleh batas output AI. Coba persempit instruksi ke satu sub-bab atau satu bagian saja.'
+          );
+          return parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
+            raw,
+            'Format JSON hasil revisi AI tidak valid. Silakan ulangi atau persempit instruksi revisi.'
+          );
+        }
+      );
+
+      const updatedPost = applyTargetedEditPatch(postData, parsedPatch);
+      res.json({
+        ok: true,
+        modelUsed,
+        changeSummary: sanitizePromptText(parsedPatch.changeSummary, 400) || 'Perubahan terarah diterapkan.',
+        updatedPost,
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(res, 'api/cms/targeted-edit', err, 'Gagal menerapkan AI Targeted Edit');
+    }
+  });
+
+  app.post('/api/cms/structure-from-raw', async (req, res) => {
+    if (!sharedAiKeyPool.hasAnyConfiguredKey('gemini')) {
+      res.status(503).json({ error: 'GEMINI_KEY_1 / GEMINI_API_KEY belum dikonfigurasi pada Settings > Secrets.' });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const title = sanitizePromptText(body.title, 200) || 'Materi TJKT';
+    const category = sanitizePromptText(body.category, 100) || 'TJKT SMK';
+    const rawContent = stripHtmlToTheoryText(sanitizePromptText(body.rawContent, 120000));
+
+    if (!rawContent || rawContent.length < 40) {
+      res.status(400).json({ error: 'Konten artikel terlalu pendek untuk disusun menjadi bab terstruktur.' });
+      return;
+    }
+
+    try {
+      const { result: parsedPost } = await callCmsModelWithPreferredFallback(
+        'api/cms/structure-from-raw',
+        PRIMARY_TEXT_MODEL,
+        async (ai, modelName) => {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents:
+              `Konversi artikel berikut menjadi JSON rubrik modul Simonmurd (simonmurd.com).\nJudul: ${title}\nMapel: ${category}\n\nNaskah:\n${rawContent.slice(0, 18000)}`,
+            config: {
+              ...buildCmsThinkingAndTokenConfig(modelName, 8192),
+              systemInstruction:
+                'Ubah naskah artikel pendidikan menjadi JSON bab modul Simonmurd lengkap: meta (nomor_bab, judul_bab, mapel, kd_pengetahuan, kd_keterampilan, labels, seo_description), pendahuluan (teks_pengantar, pertanyaan_pemantik), sub_bab (array berisi kode_sub A/B/C, judul_sub, uraian_html memakai <p> bersih, info_tik, arti_kata, contoh_soal, zona_aktivitas), rangkuman (array string), ulangan_akhir (pilihan_ganda, esai, praktik).',
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  ...ERLANGGA_POST_SCHEMA_PROPERTIES,
+                  sub_bab: {
+                    type: Type.ARRAY,
+                    items: createSubBabSchema(true),
+                  },
+                },
+                required: ['meta', 'pendahuluan', 'sub_bab', 'rangkuman', 'ulangan_akhir'],
+              },
+            },
+          });
+
+          const raw = assertValidFinishAndText(
+            response,
+            'AI gagal menyusun struktur bab. Silakan coba lagi.',
+            'Output strukturisasi terlalu panjang. Coba ringkas naskah sebelum diimpor.'
+          );
+          return parseStructuredJsonObject<Record<string, unknown>>(
+            raw,
+            'Format JSON hasil strukturisasi artikel AI tidak valid. Silakan coba lagi.'
+          );
+        }
+      );
+
+      res.json({ ok: true, structured: parsedPost });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(res, 'api/cms/structure-from-raw', err, 'Gagal mengonversi naskah ke JSON terstruktur');
+    }
+  });
+
+  app.post('/api/cms/generate-bank-soal', async (req, res) => {
+    if (!sharedAiKeyPool.hasAnyConfiguredKey('gemini')) {
+      res.status(503).json({ error: 'GEMINI_KEY_1 / GEMINI_API_KEY belum dikonfigurasi pada Settings > Secrets.' });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const mode = body.mode === 'custom_topic' ? 'custom_topic' : 'active_post';
+    const mapelInput = sanitizePromptText(body.mapel, 160);
+    const judulBabInput = sanitizePromptText(body.judulBab, 220);
+    const customContext = sanitizePromptText(body.customContext, 8000);
+    const difficultyFocus = sanitizePromptText(body.difficultyFocus, 40) || 'standar_smk';
+    const postData =
+      body.postData && typeof body.postData === 'object' ? (body.postData as ErlanggaCmsPost) : null;
+
+    const mapel = mapelInput || postData?.meta?.mapel || 'TJKT / Kejuruan SMK';
+    const judulBab = judulBabInput || postData?.meta?.judul_bab || 'Materi Pembelajaran';
+
+    let materialDigest = '';
+    if (mode === 'active_post' && postData) {
+      materialDigest = buildPostDigestForQuiz(postData, customContext);
+    } else {
+      if (!judulBabInput && customContext.length < 10) {
+        res.status(400).json({
+          error: 'Isi Judul Bab/Topik atau rincian materi/CP/TP minimal 10 karakter sebelum generate soal.',
+        });
+        return;
+      }
+      materialDigest = [
+        `Mata Pelajaran: ${mapel}`,
+        `Judul Bab / Topik: ${judulBab}`,
+        customContext ? `Konteks Materi / CP / TP / LKPD:\n${customContext}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+    }
+
+    try {
+      const { modelUsed, ...normalized } = await generateBankSoalWithAi({
+        routeTag: 'api/cms/generate-bank-soal',
+        mapel,
+        judulBab,
+        materialDigest,
+        difficultyFocus,
+      });
+
+      if (normalized.ulanganAkhir.pilihan_ganda.length === 0) {
+        res.status(502).json({ error: 'Hasil bank soal AI kosong. Silakan coba generate ulang.' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        modelUsed,
+        ...normalized,
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(res, 'api/cms/generate-bank-soal', err, 'Gagal membuat bank soal otomatis dengan AI');
+    }
+  });
+
+  app.post('/api/cms/generate-raster-image', async (req, res) => {
+    if (!sharedAiKeyPool.hasAnyConfiguredKey('gemini')) {
+      res.status(503).json({ error: 'GEMINI_KEY_1 / GEMINI_API_KEY belum dikonfigurasi pada Settings > Secrets.' });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const prompt = sanitizePromptText(body.prompt, 800);
+    const aspectRatio = sanitizePromptText(body.aspectRatio, 10) || '16:9';
+
+    if (!prompt || prompt.length < 10) {
+      res.status(400).json({ error: 'Deskripsi gambar raster wajib diisi minimal 10 karakter.' });
+      return;
+    }
+
+    const allowedAspect = new Set(['1:1', '3:4', '4:3', '9:16', '16:9']);
+    const safeAspectRatio = allowedAspect.has(aspectRatio) ? aspectRatio : '16:9';
+
+    try {
+      const { result: response } = await sharedAiKeyPool.executeWithRotation({
+        provider: 'gemini',
+        onFailover: (trace) => console.warn(`[api/cms/generate-raster-image] ${trace.message}`),
+        runner: ({ apiKey }) =>
+          createGeminiClient(apiKey).models.generateContent({
+            model: 'gemini-3.1-flash-lite-image',
+            contents: {
+              parts: [
+                {
+                  text: `Educational SMK TJKT technical textbook photograph/illustration on clean bright studio background: ${prompt}`,
+                },
+              ],
+            },
+            config: {
+              imageConfig: {
+                aspectRatio: safeAspectRatio,
+              },
+            },
+          }),
+      });
+
+      const parts = response.candidates?.[0]?.content?.parts ?? [];
+      const imgPart = parts.find((p) => Boolean(p.inlineData?.data));
+      if (!imgPart?.inlineData?.data) {
+        res.status(502).json({ error: 'Model gambar tidak mengembalikan data visual.' });
+        return;
+      }
+
+      const mimeType = imgPart.inlineData.mimeType || 'image/png';
+      const dataUrl = `data:${mimeType};base64,${imgPart.inlineData.data}`;
+      res.json({ ok: true, dataUrl, mimeType });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(
+        res,
+        'api/cms/generate-raster-image',
+        err,
+        'Gagal menghasilkan gambar raster on-demand (memerlukan kunci API berbayar di Settings > Secrets)'
+      );
+    }
+  });
+
+  app.post('/api/cms/generate-chapter', async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const disabledSlots = new Set(
+      Array.isArray(body.disabledKeySlots) ? body.disabledKeySlots.map(String) : []
+    );
+
+    if (!sharedAiKeyPool.hasAnyUsableSmartKey(disabledSlots)) {
+      res.status(503).json({
+        error: 'Belum ada API key AI yang aktif di Settings > Secrets server. Silakan cek panel Pool API Key.',
+      });
+      return;
+    }
+
+    const chapterId = sanitizePromptText(body.id, 120) || `bab-${Date.now()}`;
+    const bookNumber = Number(body.bookNumber) || 1;
+    const bookTitle = sanitizePromptText(body.bookTitle, 180) || 'TJKT Fase F';
+    const nomorBab = sanitizePromptText(body.nomorBab, 40) || 'Bab 1';
+    const title = sanitizePromptText(body.title, 220);
+    const focus = sanitizePromptText(body.focus, 500);
+    const mapel = sanitizePromptText(body.mapel, 180) || `${bookTitle} (Fase F TJKT)`;
+    const diagramHint = sanitizePromptText(body.diagramHint, 400);
+    const includeHeroSvg = body.includeHeroSvg !== false;
+    const allowCrossProviderFailover = body.allowCrossProviderFailover !== false;
+    const preferredProviderRaw = sanitizePromptText(body.preferredProvider, 20);
+    const preferredProvider =
+      preferredProviderRaw === 'gemini' ||
+      preferredProviderRaw === 'openai' ||
+      preferredProviderRaw === 'claude'
+        ? preferredProviderRaw
+        : 'auto';
+    const rawSubOutline = Array.isArray(body.subBabOutline)
+      ? body.subBabOutline.map((s) => sanitizePromptText(s, 180)).filter(Boolean).slice(0, 4)
+      : [];
+    const defaultLabels = Array.isArray(body.labels)
+      ? body.labels.map((l) => sanitizePromptText(l, 60)).filter(Boolean).slice(0, 8)
+      : [bookTitle, 'Fase F', 'TJKT'];
+
+    if (!title || title.length < 4) {
+      res.status(400).json({ error: 'Judul bab wajib diisi (minimal 4 karakter).' });
+      return;
+    }
+
+    try {
+      const result = await generateCompleteFaseFChapter({
+        id: chapterId,
+        bookNumber,
+        bookTitle,
+        nomorBab,
+        title,
+        focus,
+        mapel,
+        diagramHint,
+        subBabOutline: rawSubOutline,
+        labels: defaultLabels,
+        includeHeroSvg,
+        preferredProvider,
+        allowCrossProviderFailover,
+        disabledSlots,
+        svgSystemInstruction: SYSTEM_INSTRUCTION,
+        scopeSvgDefsIds,
+      });
+
+      res.json({
+        ok: true,
+        modelUsed: result.modelUsed,
+        primaryEngine: result.primaryEngine,
+        primarySlotId: result.primarySlotId,
+        traces: result.traces,
+        post: result.post,
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(res, 'api/cms/generate-chapter', err, 'Gagal membuat artikel bab otomatis dari AI');
+    }
+  });
+
+  app.post('/api/cms/optimize-to-100', async (req, res) => {
+    if (!sharedAiKeyPool.hasAnyConfiguredKey('gemini')) {
+      res.status(503).json({ error: 'GEMINI_KEY_1 / GEMINI_API_KEY belum dikonfigurasi pada Settings > Secrets.' });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const postData = body.postData as ErlanggaCmsPost | undefined;
+    if (!postData || typeof postData !== 'object' || !postData.meta) {
+      res.status(400).json({ error: 'Data JSON bab tidak valid.' });
+      return;
+    }
+
+    const actionPlan = buildScore100ActionPlan(postData);
+    const nonVisualGaps = actionPlan.gaps.filter(
+      (g) => g.fixTool === 'ai_text_seo' || g.fixTool === 'ai_bank_soal'
+    );
+    const visualCaptionGaps = (postData.visual_assets || []).filter((v) => !v.caption?.trim());
+
+    if (nonVisualGaps.length === 0 && visualCaptionGaps.length === 0) {
+      res.json({
+        ok: true,
+        modelUsed: 'deterministic',
+        changeSummary: 'Seluruh aspek teks, SEO, contoh kasus, dan soal evaluasi sudah optimal (poin maksimal).',
+        updatedPost: postData,
+        remainingReport: actionPlan.report,
+      });
+      return;
+    }
+
+    try {
+
+      let workingPost: ErlanggaCmsPost = postData;
+      const summaryNotes: string[] = [];
+      let lastModelUsed = PRIMARY_TEXT_MODEL;
+
+      const topLevelSections = new Set([
+        'Metadata SEO',
+        'Meta Description',
+        'Label Blogger',
+        'Kompetensi Dasar (KD)',
+        'Pendahuluan',
+        'Rangkuman',
+      ]);
+      const topGaps = nonVisualGaps.filter((g) => topLevelSections.has(g.section));
+      const needsQuizFix = nonVisualGaps.some((g) => g.fixTool === 'ai_bank_soal');
+
+      // Group sub-bab gaps by normalized kode_sub
+      const subGapMap = new Map<string, typeof nonVisualGaps>();
+      for (const gap of nonVisualGaps) {
+        if (gap.targetSubKode) {
+          const code = normalizeSubBabCode(gap.targetSubKode);
+          const list = subGapMap.get(code) || [];
+          list.push(gap);
+          subGapMap.set(code, list);
+        }
+      }
+
+      // If no sub-bab exists at all, ask the consolidated content pass to supply Sub-Bab A
+      const missingAnySubBab = workingPost.sub_bab.length === 0;
+      const needsMeta = topGaps.some((g) =>
+        ['Metadata SEO', 'Meta Description', 'Label Blogger', 'Kompetensi Dasar (KD)'].includes(g.section)
+      );
+      const needsPendahuluan = topGaps.some((g) => g.section === 'Pendahuluan');
+      const needsRangkuman = topGaps.some((g) => g.section === 'Rangkuman');
+      const needsCaptions = visualCaptionGaps.length > 0;
+      const needsContentRepair =
+        topGaps.length > 0 || needsCaptions || subGapMap.size > 0 || missingAnySubBab;
+
+      // Consolidated Stage A + B: Single compact call for all metadata, SEO, captions, and sub-bab gaps
+      // (reduces Gemini Free Tier request burn from up to 4 calls down to 1 call).
+      if (needsContentRepair) {
+        const subGapSpecs = Array.from(subGapMap.entries())
+          .map(([code, gaps]) => {
+            const sub = workingPost.sub_bab.find((s) => normalizeSubBabCode(s.kode_sub) === code);
+            if (!sub) return null;
+
+            const needsUraian = gaps.some(
+              (g) => /uraian materi|paragraf|readability/i.test(g.reason) || g.id.includes('seo-readability')
+            );
+            const needsContoh = gaps.some((g) => /Contoh & Penyelesaian|contoh_soal/i.test(g.reason));
+            const needsInfo = gaps.some((g) => /Info TIK/i.test(g.reason));
+            const needsArtiKata = gaps.some((g) => /Arti Kata/i.test(g.reason));
+            const needsZona = gaps.some((g) => /Zona Aktivitas/i.test(g.reason));
+
+            const fieldRequirements = [
+              needsUraian
+                ? 'uraian_html: HTML bersih dengan paragraf pendek (<p> 2-4 kalimat) + sub-heading <h3> + daftar poin <ul>/<ol> atau <table> minimal 140 kata.'
+                : '',
+              needsContoh
+                ? 'contoh_soal: objek { soal, penyelesaian } studi kasus nyata SMK TJKT dan langkah penyelesaian teknis jelas (>60 karakter).'
+                : '',
+              needsInfo ? 'info_tik: 1-2 kalimat wawasan praktis/standar industri.' : '',
+              needsArtiKata ? 'arti_kata: minimal 2 istilah teknis beserta definisi singkat.' : '',
+              needsZona ? 'zona_aktivitas: minimal 2 uji_pengetahuan dan 1 praktikum relevan.' : '',
+            ].filter(Boolean);
+
+            return {
+              kode_sub: sub.kode_sub,
+              judul_sub: sub.judul_sub,
+              masalah: gaps.map((g) => g.reason),
+              field_wajib: fieldRequirements,
+              ringkasan_materi: stripHtmlToTheoryText(sub.uraian_html).slice(0, 1200),
+              ...(needsUraian ? { uraian_html_saat_ini: String(sub.uraian_html || '').slice(0, 2200) } : {}),
+            };
+          })
+          .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+        const topGapLines = [
+          ...topGaps.map((g, i) => `${i + 1}. [${g.section}] ${g.reason}`),
+          ...visualCaptionGaps.map(
+            (v, i) =>
+              `${topGaps.length + i + 1}. [Visual ${v.id}] Isi caption deskriptif (>15 karakter) untuk "${v.judul}".`
+          ),
+        ];
+
+        const compactContext: Record<string, unknown> = {
+          judul_bab: workingPost.meta.judul_bab,
+          mapel: workingPost.meta.mapel,
+          daftar_sub_bab: workingPost.sub_bab.map((s) => `${s.kode_sub}. ${s.judul_sub}`),
+          ...(needsMeta ? { meta_saat_ini: workingPost.meta } : {}),
+          ...(needsPendahuluan ? { pendahuluan_saat_ini: workingPost.pendahuluan } : {}),
+          ...(needsRangkuman ? { rangkuman_saat_ini: workingPost.rangkuman } : {}),
+          ...(needsCaptions
+            ? { visual_tanpa_caption: visualCaptionGaps.map((v) => ({ id: v.id, judul: v.judul })) }
+            : {}),
+          ...(subGapSpecs.length > 0 ? { perbaikan_sub_bab: subGapSpecs } : {}),
+        };
+
+        const responseSchemaProperties: Record<string, unknown> = {
+          changeSummary: { type: Type.STRING },
+          ...(needsMeta ? { meta: ERLANGGA_POST_SCHEMA_PROPERTIES.meta } : {}),
+          ...(needsPendahuluan ? { pendahuluan: ERLANGGA_POST_SCHEMA_PROPERTIES.pendahuluan } : {}),
+          ...(needsRangkuman ? { rangkuman: ERLANGGA_POST_SCHEMA_PROPERTIES.rangkuman } : {}),
+          ...(needsCaptions
+            ? {
+                visual_caption_updates: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      judul: { type: Type.STRING },
+                      caption: { type: Type.STRING },
+                    },
+                    required: ['id'],
+                  },
+                },
+              }
+            : {}),
+          ...(subGapSpecs.length > 0
+            ? {
+                sub_bab_updates: {
+                  type: Type.ARRAY,
+                  items: createSubBabSchema(false),
+                },
+              }
+            : {}),
+          ...(missingAnySubBab
+            ? {
+                sub_bab: {
+                  type: Type.ARRAY,
+                  items: createSubBabSchema(true),
+                },
+              }
+            : {}),
+        };
+
+        const promptInstructions: string[] = [];
+        if (topGapLines.length > 0) {
+          promptInstructions.push(
+            `Perbaikan tingkat Bab/SEO/Visual:\n${topGapLines.join('\n')}`
+          );
+          if (needsMeta) {
+            promptInstructions.push(
+              '- meta: pastikan judul_bab 35-72 karakter, seo_description 115-150 karakter, labels 3-5 label, kd_pengetahuan & kd_keterampilan terisi.'
+            );
+          }
+          if (needsPendahuluan) {
+            promptInstructions.push(
+              '- pendahuluan: teks_pengantar >= 40 karakter dan pertanyaan_pemantik terisi.'
+            );
+          }
+          if (needsRangkuman) {
+            promptInstructions.push('- rangkuman: 3-5 poin ringkas padat.');
+          }
+        }
+        if (subGapSpecs.length > 0) {
+          promptInstructions.push(
+            `Perbaikan Sub-Bab di array sub_bab_updates: kembalikan HANYA kode_sub yang tercantum di perbaikan_sub_bab dan lengkapi HANYA field yang diminta di field_wajib masing-masing sub-bab.`
+          );
+        }
+        if (missingAnySubBab) {
+          promptInstructions.push(
+            'Bab ini belum memiliki sub-bab. Buat 1 Sub-Bab berkode "A" lengkap di array sub_bab (uraian_html <p>+<h3>+<ul>, info_tik, arti_kata, contoh_soal, zona_aktivitas).'
+          );
+        }
+
+        const contentRes = await callCmsModelWithPreferredFallback(
+          'api/cms/optimize-to-100:content',
+          PRIMARY_TEXT_MODEL,
+          async (ai, modelName) => {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents:
+                `Tugas Optimasi Skor 100 untuk bab "${workingPost.meta.judul_bab}" (${workingPost.meta.mapel}):\n\n` +
+                promptInstructions.join('\n\n') +
+                `\n\nKonteks Ringkas:\n${JSON.stringify(compactContext)}`,
+              config: {
+                ...buildCmsThinkingAndTokenConfig(modelName, 6144),
+                systemInstruction:
+                  'Anda adalah Editor Kurikulum & SEO Simonmurd AI CMS (simonmurd.com). Perbaiki HANYA bagian dan field yang diminta untuk mencapai skor audit 100 dalam satu respons JSON valid. Tulis konten teknis TJKT/SMK secara orisinal dalam Bahasa Indonesia.',
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: responseSchemaProperties,
+                  required: ['changeSummary'],
+                },
+              },
+            });
+            const raw = assertValidFinishAndText(
+              response,
+              'AI tidak mengembalikan perbaikan materi & SEO.',
+              'Perbaikan materi & SEO melebihi batas output AI.'
+            );
+            return parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
+              raw,
+              'Format JSON perbaikan materi & SEO tidak valid.'
+            );
+          }
+        );
+
+        lastModelUsed = contentRes.modelUsed;
+        workingPost = applyTargetedEditPatch(workingPost, contentRes.result);
+        if (contentRes.result.changeSummary) {
+          summaryNotes.push(contentRes.result.changeSummary);
+        }
+      }
+
+      // Stage C: Ulangan Akhir & Bank Soal (runs after Stage A/B so questions reflect enriched content)
+      if (needsQuizFix) {
+        try {
+          const quizRes = await generateBankSoalWithAi({
+            routeTag: 'api/cms/optimize-to-100:soal',
+            mapel: workingPost.meta.mapel,
+            judulBab: workingPost.meta.judul_bab,
+            materialDigest: buildPostDigestForQuiz(workingPost),
+          });
+          lastModelUsed = quizRes.modelUsed;
+          workingPost = {
+            ...workingPost,
+            ulangan_akhir: quizRes.ulanganAkhir,
+          };
+          summaryNotes.push(
+            `Bank Soal diperbarui (${quizRes.ulanganAkhir.pilihan_ganda.length} PG, ${quizRes.ulanganAkhir.esai.length} Esai, ${quizRes.ulanganAkhir.praktik_detail?.length || 0} Praktik).`
+          );
+        } catch (quizErr: unknown) {
+          if (!needsContentRepair) {
+            throw quizErr;
+          }
+          const quizMsg =
+            quizErr instanceof Error ? quizErr.message : 'Batas kuota AI tercapai.';
+          console.warn(
+            `[api/cms/optimize-to-100:soal] Pembaruan Bank Soal dilewati agar perbaikan materi/SEO tetap tersimpan:`,
+            quizMsg
+          );
+          summaryNotes.push(
+            'Perbaikan materi & SEO disimpan, namun Bank Soal dilewati sementara karena batas kuota AI.'
+          );
+        }
+      }
+
+      const refreshed = buildProBloggerAuditReport(workingPost);
+      const updatedPost: ErlanggaCmsPost = {
+        ...workingPost,
+        last_audit_score: refreshed.publicationScore,
+        last_audit_report: refreshed,
+      };
+
+      res.json({
+        ok: true,
+        modelUsed: lastModelUsed,
+        changeSummary:
+          sanitizePromptText(summaryNotes.join(' '), 500) ||
+          'Optimasi AI selesai diterapkan.',
+        updatedPost,
+        remainingReport: refreshed,
+      });
+    } catch (err: unknown) {
+      sendGeminiErrorResponse(
+        res,
+        'api/cms/optimize-to-100',
+        err,
+        'Gagal menjalankan optimasi skor 100 dengan AI'
+      );
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -1308,6 +3127,9 @@ async function startServer() {
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server berjalan pada http://0.0.0.0:${port}`);
+    setTimeout(() => {
+      void sharedAiKeyPool.testAllConfiguredKeys().catch(() => undefined);
+    }, 1500);
   });
 }
 

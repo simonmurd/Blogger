@@ -11,6 +11,8 @@ export interface DetectedArticleImageSummary {
 export interface ExtractedBloggerPost {
   url: string;
   title: string;
+  metaDescription: string;
+  hasCustomSearchDescription: boolean;
   labels: string[];
   suggestedCategory: string;
   postBodyHtml: string;
@@ -188,6 +190,19 @@ export function extractBloggerPostFromHtml(html: string, sourceUrl: string): Ext
     }
   }
 
+  // Extract Meta Description & check if it uses Blogger's generic theme fallback
+  let metaDescription = '';
+  const metaDescMatch =
+    source.match(/<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']*)["'][^>]*>/i) ||
+    source.match(/<meta\b[^>]*content=["']([^"']*)["'][^>]*name=["']description["'][^>]*>/i);
+  if (metaDescMatch) {
+    metaDescription = decodeBasicEntities(metaDescMatch[1]).replace(/\s+/g, ' ').trim();
+  }
+  const hasCustomSearchDescription =
+    metaDescription.length >= 40 &&
+    !/Portal Edukasi Kurikulum Merdeka TJKT/i.test(metaDescription) &&
+    !/Materi TJKT & Koding Kurikulum Merdeka SIMONMURD\.COM/i.test(metaDescription);
+
   // 2. Extract Labels / Tags
   const labels: string[] = [];
   const labelRe = /<a\b[^>]*rel=["'][^"']*\btag\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
@@ -254,6 +269,8 @@ export function extractBloggerPostFromHtml(html: string, sourceUrl: string): Ext
   return {
     url: sourceUrl,
     title: resolvedTitle,
+    metaDescription,
+    hasCustomSearchDescription,
     labels,
     suggestedCategory: inferTheoryCategory(resolvedTitle, labels, plainText),
     postBodyHtml,

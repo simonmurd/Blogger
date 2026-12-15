@@ -20,8 +20,9 @@ function decodeHtmlEntitiesBasic(text: string): string {
   return String(text || '')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&#160;/gi, ' ')
-    .replace(/&#178;/gi, '²')
-    .replace(/&sup2;/gi, '²')
+    .replace(/&#178;|&sup2;/gi, '²')
+    .replace(/&#179;|&sup3;/gi, '³')
+    .replace(/&#8322;/gi, '₂')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
@@ -245,11 +246,14 @@ export function fixIndonesianEducationalTypos(text: string): string {
 }
 
 function formatLineInline(text: string): string {
-  // Normalize whitespace, educational typos, & format square meters cleanly without ugly inline styles
+  // Normalize whitespace, educational typos, & format metric units cleanly without ugly inline styles
   let out = escapeHtmlText(fixIndonesianEducationalTypos(text));
-  out = out.replace(/(\d+(?:,\d+)?)\s*m2\b/g, '$1 m<sup>2</sup>');
-  out = out.replace(/(\d+(?:,\d+)?)\s*m²/g, '$1 m<sup>2</sup>');
-  out = out.replace(/²/g, '<sup>2</sup>');
+  out = out.replace(/(\d+(?:[.,]\d+)?)\s*(km|hm|dam|dm|cm|mm|m)2\b/g, '$1 $2<sup>2</sup>');
+  out = out.replace(/(\d+(?:[.,]\d+)?)\s*(km|hm|dam|dm|cm|mm|m)3\b/g, '$1 $2<sup>3</sup>');
+  out = out.replace(/(\d+(?:[.,]\d+)?)\s*(km|hm|dam|dm|cm|mm|m)²/g, '$1 $2<sup>2</sup>');
+  out = out.replace(/(\d+(?:[.,]\d+)?)\s*(km|hm|dam|dm|cm|mm|m)³/g, '$1 $2<sup>3</sup>');
+  out = out.replace(/²/g, '<sup>2</sup>').replace(/³/g, '<sup>3</sup>');
+  out = out.replace(/\bCO2\b/g, 'CO<sub>2</sub>').replace(/CO₂/g, 'CO<sub>2</sub>');
   return out;
 }
 
@@ -693,17 +697,79 @@ export function normalizeBloggerHtmlToPro(rawHtml: string): BloggerHtmlCleanResu
 
 export interface StudentArticleAuditIssue {
   severity: 'warning' | 'info';
-  category: 'svg-layout' | 'content' | 'quiz' | 'ux';
+  category: 'svg-layout' | 'content' | 'quiz' | 'ux' | 'seo';
   message: string;
+}
+
+export interface BloggerSeoSuggestion {
+  description: string;
+  charCount: number;
+}
+
+/**
+ * Generates an SEO-friendly 140–155 character Blogger Search Description
+ * directly from the article title, category, headings, and opening concepts.
+ */
+export function generateBloggerSeoSuggestion(params: {
+  html: string;
+  title: string;
+  category?: string;
+}): BloggerSeoSuggestion {
+  const title = String(params.title || '').replace(/\s+/g, ' ').trim();
+  const category = String(params.category || '').replace(/\s+/g, ' ').trim();
+  const source = String(params.html || '');
+
+  const headings = Array.from(source.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi))
+    .map((m) =>
+      decodeHtmlEntitiesBasic(m[1].replace(/<[^>]+>/g, ' '))
+        .replace(/^[A-Z]\.\s+/, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    )
+    .filter((h) => h.length >= 4 && !/^(?:Pendahuluan|Rangkuman|Daftar Pustaka)$/i.test(h))
+    .slice(0, 4);
+
+  const hasMcq = /<ol[^>]*type=["']a["']/i.test(source);
+  const svgCount = (source.match(/<svg\b/gi) || []).length;
+
+  let draft = '';
+  if (headings.length >= 2) {
+    const extras = [
+      ...headings.slice(0, 3),
+      svgCount >= 3 ? 'diagram SVG interaktif' : '',
+      hasMcq ? 'latihan soal' : '',
+    ].filter(Boolean);
+    draft = `Pelajari ${title || 'materi TJKT'}: ${extras.join(', ')}${category ? ` (${category})` : ''}.`;
+  } else {
+    const plain = decodeHtmlEntitiesBasic(
+      source
+        .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+    ).trim();
+    const intro = plain.slice(0, 120).replace(/\s+\S*$/, '');
+    draft = intro ? `${title ? `${title}: ` : ''}${intro}.` : `${title} — Modul ajar Kurikulum Merdeka SMK TJKT.`;
+  }
+
+  draft = draft.replace(/\s+/g, ' ').trim();
+  if (draft.length > 155) {
+    draft = draft.slice(0, 152).replace(/\s+\S*$/, '').replace(/[.,;:]+$/, '') + '.';
+  }
+
+  return {
+    description: draft,
+    charCount: draft.length,
+  };
 }
 
 /**
  * Audits article HTML from a 10th-grade SMK student's perspective:
- * checks SVG layout overlaps, typos, misplaced exam questions, redundant diagrams, and interactive quiz readiness.
+ * checks SVG layout overlaps, typos, unformatted units, misplaced exam questions, quiz readiness, and Blogger SEO description.
  */
 export function auditStudentArticleIssues(
   html: string,
-  articleTitle = ''
+  articleTitle = '',
+  options?: { hasCustomSearchDescription?: boolean }
 ): StudentArticleAuditIssue[] {
   const source = String(html || '');
   if (!source.trim()) return [];
@@ -757,13 +823,16 @@ export function auditStudentArticleIssues(
     });
   }
 
-  // 3. Check OCR / textbook wording typos noticed by students
+  // 3. Check OCR / textbook wording typos & unformatted units noticed by students
   const typos: string[] = [];
   if (/\bintelegen\b/i.test(plain)) typos.push('"intelegen" (seharusnya "intelijen")');
   if (/\bresiko\b/i.test(plain)) typos.push('"resiko" (seharusnya "risiko")');
   if (/lupa ingatan\s*\(gila\)/i.test(plain)) typos.push('frasa kasar "lupa ingatan (gila)"');
   if (/pemakai jalan\b/i.test(plain) && isK3lhTopic) {
     typos.push('frasa "pemakai jalan" di bab lab/area kerja K3LH');
+  }
+  if (/\b\d+(?:[.,]\d+)?\s*(?:km|hm|dam|dm|cm|mm|m)[23]\b/.test(plain)) {
+    typos.push('penulisan satuan datar (seperti "m2") tanpa pangkat m²');
   }
   if (typos.length > 0) {
     findings.push({
@@ -794,6 +863,15 @@ export function auditStudentArticleIssues(
       severity: 'info',
       category: 'quiz',
       message: 'Soal Pilihan Ganda belum memiliki atribut kunci jawaban (data-answer) untuk skor otomatis interaktif di blog.',
+    });
+  }
+
+  // 6. Check missing custom Blogger Search Description when fetched from live URL
+  if (options?.hasCustomSearchDescription === false) {
+    findings.push({
+      severity: 'info',
+      category: 'seo',
+      message: 'Postingan ini belum memakai Deskripsi Penelusuran khusus di Blogger sehingga Google menampilkan deskripsi umum situs.',
     });
   }
 

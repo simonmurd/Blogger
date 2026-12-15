@@ -6,6 +6,7 @@ import {
   repairBloggerMangledSvgMarkup,
   detectMangledSvgIssues,
   auditTheorySvgQuality,
+  normalizeSvgScientificUnits,
 } from './svgSanitizer.ts';
 
 test('sanitizeTheorySvg strips scripts, event handlers, normalizes viewBox, and emits explicit closing tags', () => {
@@ -99,6 +100,30 @@ test('auditTheorySvgQuality detects line-over-text intersections and narrow box 
   const cleanAudit = auditTheorySvgQuality(cleanSvg);
   assert.equal(cleanAudit.ok, true);
   assert.equal(cleanAudit.warnings.length, 0);
+});
+
+test('normalizeSvgScientificUnits formats m2/cm3/CO2 in text nodes while preserving attributes and M.2 NVMe', () => {
+  const rawSvg = `<svg viewBox="0 0 800 360" data-m2="keep-attr">
+    <text x="40" y="48" font-size="13">Minimal luas lab 2 m2, volume 10 cm3, APAR CO2, dan slot M.2 NVMe.</text>
+  </svg>`;
+
+  const preAudit = auditTheorySvgQuality(rawSvg);
+  assert.equal(preAudit.ok, false);
+  assert.ok(preAudit.issues.some((i) => i.code === 'unformatted-unit'));
+
+  const normalized = normalizeSvgScientificUnits(rawSvg);
+  assert.ok(normalized.includes('2 m&#178;'));
+  assert.ok(normalized.includes('10 cm&#179;'));
+  assert.ok(normalized.includes('CO&#8322;'));
+  assert.ok(normalized.includes('M.2 NVMe'));
+  assert.ok(normalized.includes('data-m2="keep-attr"'));
+
+  const sanitized = sanitizeTheorySvg(rawSvg);
+  assert.ok(sanitized.svg.includes('2 m&#178;'));
+  assert.ok(sanitized.svg.includes('CO&#8322;'));
+
+  const postAudit = auditTheorySvgQuality(sanitized.svg);
+  assert.equal(postAudit.issues.some((i) => i.code === 'unformatted-unit'), false);
 });
 
 test('sanitizeTheorySvg throws on empty or non-SVG output', () => {

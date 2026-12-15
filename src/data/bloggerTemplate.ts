@@ -1,7 +1,8 @@
 /**
- * Complete, Valid, Production-Ready Blogger XML Theme
- * Theme Name: SIMONMURD FUTURISTIC MINIMALIST (SEO & Mobile Optimized v3.0)
- * Author: Simon Murdani Yusuf / SMKN 1 Singkawang
+ * Complete, Valid, Production-Ready Blogger XML Theme (Simonmurd AI CMS)
+ * Theme Name: SIMONMURD FUTURISTIC MINIMALIST (SEO & Mobile Optimized v3.5)
+ * Author: Simon Murdani Yusuf / SMKN 1 Singkawang (simonmurd.com)
+ * Homepage Standard: 8 Postingan per Halaman (Grid 2x4 Responsif — Setelan Blogger: Number of posts on main page = 8)
  * Optimized for: Core Web Vitals, Mobile-First Indexing, Schema.org JSON-LD, Fast Load
  */
 import { getBloggerCoverSpecsJson } from './tkjCoverCombinations';
@@ -33,7 +34,11 @@ export const BLOGGER_FULL_XML = `<?xml version="1.0" encoding="UTF-8" ?>
   <b:if cond='data:blog.metaDescription'>
     <meta expr:content='data:blog.metaDescription' name='description'/>
   <b:else/>
-    <meta expr:content='data:blog.pageTitle + &quot; - Portal Edukasi Kurikulum Merdeka TJKT, Pemrograman Web, Cisco, dan Presensi Siswa SMK bersama Simon Murdani Yusuf.&quot;' name='description'/>
+    <b:if cond='data:blog.pageType == &quot;item&quot;'>
+      <meta expr:content='data:blog.pageName + &quot; — Materi Kurikulum Merdeka TJKT &amp; Koding SMK lengkap dengan diagram visual dan latihan soal di SIMONMURD.COM.&quot;' name='description'/>
+    <b:else/>
+      <meta expr:content='data:blog.pageTitle + &quot; - Portal Edukasi Kurikulum Merdeka TJKT, Pemrograman Web, Cisco, dan Presensi Siswa SMK bersama Simon Murdani Yusuf.&quot;' name='description'/>
+    </b:if>
   </b:if>
   <meta content='Simon Murdani Yusuf' name='author'/>
   <meta content='index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1' name='robots'/>
@@ -42,8 +47,18 @@ export const BLOGGER_FULL_XML = `<?xml version="1.0" encoding="UTF-8" ?>
   <!-- ========================================================
        OPEN GRAPH & TWITTER CARDS
        ======================================================== -->
+  <meta content='id_ID' property='og:locale'/>
   <meta expr:content='data:blog.title' property='og:site_name'/>
   <meta expr:content='data:blog.pageTitle' property='og:title'/>
+  <b:if cond='data:blog.metaDescription'>
+    <meta expr:content='data:blog.metaDescription' property='og:description'/>
+  <b:else/>
+    <b:if cond='data:blog.pageType == &quot;item&quot;'>
+      <meta expr:content='data:blog.pageName + &quot; — Materi Kurikulum Merdeka TJKT &amp; Koding SMK lengkap dengan diagram visual dan latihan soal di SIMONMURD.COM.&quot;' property='og:description'/>
+    <b:else/>
+      <meta expr:content='data:blog.pageTitle + &quot; - Portal Edukasi Kurikulum Merdeka TJKT, Pemrograman Web, Cisco, dan Presensi Siswa SMK.&quot;' property='og:description'/>
+    </b:if>
+  </b:if>
   <b:if cond='data:blog.pageType == &quot;item&quot;'>
     <meta content='article' property='og:type'/>
   <b:else/>
@@ -53,15 +68,21 @@ export const BLOGGER_FULL_XML = `<?xml version="1.0" encoding="UTF-8" ?>
   <b:if cond='data:blog.postImageUrl'>
     <meta expr:content='data:blog.postImageUrl' property='og:image'/>
     <meta expr:content='data:blog.postImageUrl' name='twitter:image'/>
+    <meta content='summary_large_image' name='twitter:card'/>
   <b:else/>
     <meta content='https://www.simonmurd.com/favicon.ico' property='og:image'/>
+    <meta content='https://www.simonmurd.com/favicon.ico' name='twitter:image'/>
+    <meta content='summary' name='twitter:card'/>
   </b:if>
-  <meta content='summary_large_image' name='twitter:card'/>
   <meta expr:content='data:blog.pageTitle' name='twitter:title'/>
   <b:if cond='data:blog.metaDescription'>
     <meta expr:content='data:blog.metaDescription' name='twitter:description'/>
   <b:else/>
-    <meta expr:content='data:blog.pageTitle' name='twitter:description'/>
+    <b:if cond='data:blog.pageType == &quot;item&quot;'>
+      <meta expr:content='data:blog.pageName + &quot; — Materi Kurikulum Merdeka TJKT &amp; Koding SMK di SIMONMURD.COM.&quot;' name='twitter:description'/>
+    <b:else/>
+      <meta expr:content='data:blog.pageTitle' name='twitter:description'/>
+    </b:if>
   </b:if>
   <meta content='#070b14' name='theme-color'/>
   <meta content='' name='sm-auto-svg-api'/>
@@ -119,19 +140,39 @@ export const BLOGGER_FULL_XML = `<?xml version="1.0" encoding="UTF-8" ?>
   <script type='application/ld+json'>
   {
     &quot;@context&quot;: &quot;https://schema.org&quot;,
-    &quot;@type&quot;: &quot;BreadcrumbList&quot;,
-    &quot;itemListElement&quot;: [
+    &quot;@graph&quot;: [
       {
-        &quot;@type&quot;: &quot;ListItem&quot;,
-        &quot;position&quot;: 1,
-        &quot;name&quot;: &quot;Beranda&quot;,
-        &quot;item&quot;: &quot;https://www.simonmurd.com/&quot;
+        &quot;@type&quot;: &quot;BreadcrumbList&quot;,
+        &quot;itemListElement&quot;: [
+          {
+            &quot;@type&quot;: &quot;ListItem&quot;,
+            &quot;position&quot;: 1,
+            &quot;name&quot;: &quot;Beranda&quot;,
+            &quot;item&quot;: &quot;https://www.simonmurd.com/&quot;
+          },
+          {
+            &quot;@type&quot;: &quot;ListItem&quot;,
+            &quot;position&quot;: 2,
+            &quot;name&quot;: &quot;<data:blog.pageName/>&quot;,
+            &quot;item&quot;: &quot;<data:blog.canonicalUrl/>&quot;
+          }
+        ]
       },
       {
-        &quot;@type&quot;: &quot;ListItem&quot;,
-        &quot;position&quot;: 2,
-        &quot;name&quot;: &quot;<data:blog.pageName/>&quot;,
-        &quot;item&quot;: &quot;<data:blog.canonicalUrl/>&quot;
+        &quot;@type&quot;: [&quot;BlogPosting&quot;, &quot;LearningResource&quot;],
+        &quot;mainEntityOfPage&quot;: &quot;<data:blog.canonicalUrl/>&quot;,
+        &quot;url&quot;: &quot;<data:blog.canonicalUrl/>&quot;,
+        &quot;headline&quot;: &quot;<data:blog.pageName/>&quot;,
+        &quot;inLanguage&quot;: &quot;id-ID&quot;,
+        &quot;author&quot;: {
+          &quot;@id&quot;: &quot;https://www.simonmurd.com/#author&quot;
+        },
+        &quot;publisher&quot;: {
+          &quot;@id&quot;: &quot;https://www.simonmurd.com/#author&quot;
+        },
+        &quot;isPartOf&quot;: {
+          &quot;@id&quot;: &quot;https://www.simonmurd.com/#website&quot;
+        }
       }
     ]
   }
@@ -688,7 +729,7 @@ img {
 }
 
 /* ==========================================================================
-   MAIN CONTENT & 2-COLUMN BENTO MODULE FEED
+   MAIN CONTENT & 8-POST BENTO MODULE FEED (2-COL x 4-ROW RESPONSIVE GRID)
    ========================================================================== */
 .posts-feed-grid {
   display: grid;
@@ -718,7 +759,8 @@ img {
 }
 
 .post:has(.gs-deck),
-.post.post-featured-wide {
+.post.post-featured-wide,
+.post.post-balance-wide {
   grid-column: 1 / -1;
 }
 
@@ -728,6 +770,7 @@ img {
 }
 
 .post-cover-visual {
+  position: relative;
   width: 100%;
   height: 112px;
   border-radius: 12px;
@@ -749,15 +792,18 @@ img {
   min-height: 176px;
   max-height: 360px;
   padding: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.post-cover-visual svg {
+.post-cover-visual > svg {
   width: 100%;
   height: 100%;
   display: block;
 }
 
-.post-cover-visual.is-article-hero.has-ai-svg svg {
+.post-cover-visual.is-article-hero.has-ai-svg > svg {
   height: auto;
   max-height: 334px;
 }
@@ -791,18 +837,28 @@ img {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
+  padding: 4px 10px;
   border-radius: 8px;
   border: 1px solid var(--border-color);
   background: var(--header-bg);
   backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   color: var(--text-main);
   font-family: inherit;
   font-size: 11px;
   font-weight: 700;
+  line-height: 1.2;
   cursor: pointer;
-  opacity: 0.9;
+  opacity: 0.92;
+  box-shadow: var(--shadow-sm);
   transition: border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.sm-svg-zoom-btn svg {
+  width: 12px !important;
+  height: 12px !important;
+  flex-shrink: 0;
+  display: block;
 }
 
 .sm-svg-zoom-btn:hover {
@@ -811,7 +867,7 @@ img {
   opacity: 1;
 }
 
-.sm-ai-diagram svg {
+.sm-ai-diagram > svg {
   width: 100%;
   height: auto;
   display: block;
@@ -2220,7 +2276,7 @@ pre {
   }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 680px) {
   .posts-feed-grid {
     grid-template-columns: 1fr;
   }
@@ -2283,6 +2339,15 @@ pre {
     min-height: 136px;
     max-height: 260px;
     padding: 8px;
+  }
+  .post-cover-visual.is-article-hero.has-ai-svg > svg {
+    max-height: 242px;
+  }
+  .sm-svg-zoom-btn {
+    top: 8px;
+    right: 8px;
+    padding: 3px 8px;
+    font-size: 10.5px;
   }
   .sm-ai-diagram {
     margin: 16px 0;
@@ -3763,6 +3828,7 @@ ins.adsbygoogle iframe {
   .sm-cmd-backdrop,
   .sm-article-tools,
   .sm-article-toc,
+  .sm-svg-zoom-btn,
   #blog-pager,
   .bento-stage,
   .act-toolbar,
@@ -3982,8 +4048,8 @@ ins.adsbygoogle iframe {
               <!-- Status banner for label / search filters -->
               <b:include data='top' name='status-message'/>
 
-              <!-- Blog Posts Loop (2-col Bento grid on feed, full width in Focus Reading Mode) -->
-              <div class='posts-feed-grid'>
+              <!-- Blog Posts Loop (Standar 8 Postingan Beranda: Grid 2x4 responsif; atur Blogger "Number of posts on main page" = 8) -->
+              <div class='posts-feed-grid' data-home-post-standard='8'>
               <b:loop values='data:posts' var='post'>
                 <article class='post' itemscope='itemscope' itemtype='https://schema.org/BlogPosting'>
                   <div>
@@ -4016,11 +4082,7 @@ ins.adsbygoogle iframe {
                         <b:if cond='data:blog.pageType == &quot;static_page&quot;'>
                           <data:post.body/>
                         <b:else/>
-                          <b:if cond='data:post.snippet'>
-                            <p><data:post.snippet/></p>
-                          <b:else/>
-                            <data:post.body/>
-                          </b:if>
+                          <p><b:if cond='data:post.snippet'><data:post.snippet/><b:else/><data:post.title/></b:if></p>
                         </b:if>
                       </b:if>
                     </div>
@@ -5789,6 +5851,8 @@ ins.adsbygoogle iframe {
         var cover = document.createElement('div');
         if (isFocus && aiHeroWrap && aiHeroSvg) {
           cover.className = 'post-cover-visual is-article-hero has-ai-svg';
+          var heroLabel = aiHeroWrap.getAttribute('aria-label') || titleStr || 'Cover Diagram Materi';
+          cover.setAttribute('aria-label', heroLabel);
           cover.appendChild(aiHeroSvg.cloneNode(true));
           postBody.querySelectorAll('.sm-ai-diagram[data-sm-role="hero"]').forEach(function(hWrap) {
             hWrap.classList.add('sm-replaced-legacy-hero');
@@ -5807,6 +5871,20 @@ ins.adsbygoogle iframe {
           }
         }
       });
+
+      // Balance 8-post (or any odd regular card count) homepage feed rows cleanly without orphan empty gaps
+      if (!isFocus && posts.length > 1) {
+        var regularPosts = [];
+        posts.forEach(function(p) {
+          p.classList.remove('post-balance-wide');
+          if (!p.classList.contains('post-featured-wide') && !p.querySelector('.gs-deck')) {
+            regularPosts.push(p);
+          }
+        });
+        if (regularPosts.length > 1 && regularPosts.length % 2 === 1) {
+          regularPosts[regularPosts.length - 1].classList.add('post-balance-wide');
+        }
+      }
     }
 
     function cleanLegacyInlineProseStyles(body) {
@@ -6056,7 +6134,7 @@ ins.adsbygoogle iframe {
           var zBtn = document.createElement('button');
           zBtn.type = 'button';
           zBtn.className = 'sm-svg-zoom-btn';
-          zBtn.textContent = 'Perbesar';
+          zBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6M8 11h6"/></svg><span>Perbesar</span>';
           zBtn.setAttribute('aria-label', 'Perbesar diagram ' + titleText);
           zBtn.addEventListener('click', function(e) {
             e.preventDefault();
@@ -7268,6 +7346,7 @@ ins.adsbygoogle iframe {
         if (item.placement === 'hero') {
           if (heroCover) {
             heroCover.className = 'post-cover-visual is-article-hero has-ai-svg';
+            heroCover.setAttribute('aria-label', item.diagramTitle || 'Cover Diagram Materi');
             heroCover.replaceChildren(svgNode);
           } else {
             var heroFig = document.createElement('figure');
@@ -7407,12 +7486,237 @@ ins.adsbygoogle iframe {
       });
     }
 
+    function formatFeedDateId(isoStr) {
+      if (!isoStr) return 'Terbaru';
+      try {
+        var d = new Date(isoStr);
+        if (isNaN(d.getTime())) return 'Terbaru';
+        var months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+        return d.getDate() + ' ' + months[d.getMonth()] + ' ' + d.getFullYear();
+      } catch (eDt) {
+        return 'Terbaru';
+      }
+    }
+
+    function normalizePostPathKey(rawUrl) {
+      try {
+        var u = new URL(String(rawUrl || ''), window.location ? window.location.origin : 'https://www.simonmurd.com');
+        return (u.pathname || '/').replace(/\\/+$/, '').toLowerCase() || '/';
+      } catch (ePath) {
+        return String(rawUrl || '').split('?')[0].split('#')[0].replace(/\\/+$/, '').toLowerCase();
+      }
+    }
+
+    function buildHydratedPostCard(entry) {
+      var titleText = entry && entry.title && entry.title.$t ? String(entry.title.$t).trim() : 'Materi TJKT';
+      var links = entry && Array.isArray(entry.link) ? entry.link : [];
+      var altUrl = '#';
+      for (var i = 0; i < links.length; i++) {
+        if (links[i] && links[i].rel === 'alternate' && links[i].href) {
+          altUrl = links[i].href;
+          break;
+        }
+      }
+      var cats = entry && Array.isArray(entry.category) ? entry.category : [];
+      var catNames = cats.map(function(c) { return c && c.term ? String(c.term).trim() : ''; }).filter(Boolean);
+      var primaryCat = catNames.length ? catNames[catNames.length - 1] : 'Materi Kejuruan';
+      var rawSummary = entry && entry.summary && entry.summary.$t ? String(entry.summary.$t) : '';
+      var cleanSummary = rawSummary.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();
+      if (cleanSummary.length > 210) {
+        cleanSummary = cleanSummary.slice(0, 207).replace(/\\s+\\S*$/, '') + '...';
+      }
+      if (!cleanSummary) cleanSummary = titleText;
+
+      var article = document.createElement('article');
+      article.className = 'post';
+      article.setAttribute('itemscope', 'itemscope');
+      article.setAttribute('itemtype', 'https://schema.org/BlogPosting');
+
+      var topWrap = document.createElement('div');
+
+      var metaTop = document.createElement('div');
+      metaTop.className = 'post-meta-top';
+
+      var spCat = document.createElement('span');
+      spCat.className = 'post-category-text';
+      spCat.textContent = primaryCat;
+      metaTop.appendChild(spCat);
+
+      var sep1 = document.createElement('span');
+      sep1.textContent = '\\u00b7';
+      metaTop.appendChild(sep1);
+
+      var spDate = document.createElement('span');
+      spDate.className = 'post-date';
+      spDate.textContent = formatFeedDateId(entry && entry.published ? entry.published.$t : '');
+      metaTop.appendChild(spDate);
+
+      var sep2 = document.createElement('span');
+      sep2.textContent = '\\u00b7';
+      metaTop.appendChild(sep2);
+
+      var spRead = document.createElement('span');
+      spRead.className = 'post-reading-time';
+      spRead.textContent = '5 menit baca';
+      metaTop.appendChild(spRead);
+
+      topWrap.appendChild(metaTop);
+
+      var h2 = document.createElement('h2');
+      h2.className = 'post-title';
+      h2.setAttribute('itemprop', 'headline');
+      var aTitle = document.createElement('a');
+      aTitle.href = altUrl;
+      aTitle.setAttribute('itemprop', 'url');
+      aTitle.textContent = titleText;
+      h2.appendChild(aTitle);
+      topWrap.appendChild(h2);
+
+      var bodyDiv = document.createElement('div');
+      bodyDiv.className = 'post-body';
+      bodyDiv.setAttribute('itemprop', 'articleBody');
+      var pSnip = document.createElement('p');
+      pSnip.textContent = cleanSummary;
+      bodyDiv.appendChild(pSnip);
+      topWrap.appendChild(bodyDiv);
+
+      article.appendChild(topWrap);
+
+      var footer = document.createElement('footer');
+      footer.className = 'post-footer';
+
+      var labelsDiv = document.createElement('div');
+      labelsDiv.className = 'post-labels-list';
+      catNames.forEach(function(cName) {
+        var aLbl = document.createElement('a');
+        aLbl.className = 'post-label-tag';
+        aLbl.href = '/search/label/' + encodeURIComponent(cName);
+        aLbl.textContent = '#' + cName;
+        labelsDiv.appendChild(aLbl);
+      });
+      footer.appendChild(labelsDiv);
+
+      var aMore = document.createElement('a');
+      aMore.className = 'post-readmore';
+      aMore.href = altUrl;
+      aMore.style.cssText = 'font-weight:700; font-size:13.5px; display:inline-flex; align-items:center; gap:4px;';
+      aMore.textContent = 'Buka Materi \\u2192';
+      footer.appendChild(aMore);
+
+      article.appendChild(footer);
+      return article;
+    }
+
+    function hydrateEightPostFeed(onHydrated) {
+      var cw = document.getElementById('content-wrapper');
+      if (cw && cw.classList.contains('single-focus-mode')) return;
+      var grid = document.querySelector('.posts-feed-grid');
+      if (!grid || typeof fetch !== 'function') return;
+
+      var targetCount = parseInt(grid.getAttribute('data-home-post-standard') || '8', 10) || 8;
+      var existingCards = grid.querySelectorAll('.post');
+      var olderLink = document.querySelector('.blog-pager-older-link');
+      if (!existingCards.length || existingCards.length >= targetCount || !olderLink) return;
+
+      var searchStr = (window.location && window.location.search) ? window.location.search : '';
+      var params = typeof URLSearchParams !== 'undefined' ? new URLSearchParams(searchStr) : null;
+      if (params && params.get('q')) return;
+
+      var pathName = (window.location && window.location.pathname) ? window.location.pathname : '/';
+      var labelMatch = pathName.match(/^\\/search\\/label\\/([^/?#]+)/i);
+      var feedBase = labelMatch ? ('/feeds/posts/summary/-/' + labelMatch[1]) : '/feeds/posts/summary';
+      var updatedMaxParam = params ? (params.get('updated-max') || '') : '';
+      var fetchCount = targetCount + 6;
+      var feedUrl = feedBase + '?alt=json&max-results=' + fetchCount +
+        (updatedMaxParam ? ('&published-max=' + encodeURIComponent(updatedMaxParam)) : '');
+
+      var seenPaths = {};
+      var seenTitles = {};
+      existingCards.forEach(function(card) {
+        var linkEl = card.querySelector('.post-title a');
+        if (linkEl && linkEl.getAttribute('href')) {
+          seenPaths[normalizePostPathKey(linkEl.getAttribute('href'))] = true;
+        }
+        var tTxt = (linkEl ? linkEl.textContent : '') || '';
+        var tNorm = tTxt.replace(/\\s+/g, ' ').trim().toLowerCase();
+        if (tNorm) seenTitles[tNorm] = true;
+      });
+
+      fetch(feedUrl, { credentials: 'same-origin' })
+        .then(function(res) { return res.ok ? res.json() : null; })
+        .then(function(data) {
+          var entries = data && data.feed && Array.isArray(data.feed.entry) ? data.feed.entry : [];
+          if (!entries.length) return;
+
+          var totalCards = existingCards.length;
+          var addedCount = 0;
+          var lastShownPublished = '';
+          var hasMoreAfter = false;
+
+          for (var i = 0; i < entries.length; i++) {
+            var entry = entries[i];
+            if (!entry) continue;
+            var links = Array.isArray(entry.link) ? entry.link : [];
+            var entryHref = '';
+            for (var li = 0; li < links.length; li++) {
+              if (links[li] && links[li].rel === 'alternate' && links[li].href) {
+                entryHref = links[li].href;
+                break;
+              }
+            }
+            var entryPath = normalizePostPathKey(entryHref);
+            var entryTitle = (entry.title && entry.title.$t ? String(entry.title.$t) : '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            var alreadyShown = (entryPath && seenPaths[entryPath]) || (entryTitle && seenTitles[entryTitle]);
+            if (alreadyShown) {
+              if (entry.published && entry.published.$t) {
+                lastShownPublished = entry.published.$t;
+              }
+              continue;
+            }
+
+            if (totalCards < targetCount) {
+              var newCard = buildHydratedPostCard(entry);
+              grid.appendChild(newCard);
+              if (entryPath) seenPaths[entryPath] = true;
+              if (entryTitle) seenTitles[entryTitle] = true;
+              totalCards++;
+              addedCount++;
+              if (entry.published && entry.published.$t) {
+                lastShownPublished = entry.published.$t;
+              }
+            } else {
+              hasMoreAfter = true;
+              break;
+            }
+          }
+
+          if (addedCount > 0) {
+            if (hasMoreAfter && lastShownPublished) {
+              var nextUpdatedMax = lastShownPublished
+                .replace(/\\.\\d+([+-]\\d{2}:\\d{2}|Z)$/, '$1')
+                .replace(/Z$/, '+00:00');
+              var pagerBase = labelMatch ? ('/search/label/' + labelMatch[1]) : '/search';
+              olderLink.setAttribute('href', pagerBase + '?updated-max=' + encodeURIComponent(nextUpdatedMax) + '&max-results=' + targetCount);
+            } else if (!hasMoreAfter) {
+              olderLink.style.display = 'none';
+            }
+            if (typeof onHydrated === 'function') onHydrated();
+          }
+        })
+        .catch(function() {});
+    }
+
     markActiveNavLink();
     initCmdSearchModal();
     upgradePostGoogleSheets();
     upgradePostActivities();
     upgradeFeedBentoCards();
     formatArticleProse();
+    hydrateEightPostFeed(function() {
+      upgradeFeedBentoCards();
+      formatArticleProse();
+      enhanceArticleExperience();
+    });
     document.querySelectorAll('.posts-feed-grid .post').forEach(function(p) {
       var pb = p.querySelector('.post-body');
       var cwCheck = document.getElementById('content-wrapper');
@@ -7555,20 +7859,46 @@ export const SEO_HEAD_SNIPPET = `<!-- POTONGAN KODE SEO & SCHEMA.ORG UNTUK <HEAD
 <b:if cond='data:blog.metaDescription'>
   <meta expr:content='data:blog.metaDescription' name='description'/>
 <b:else/>
-  <meta expr:content='data:blog.pageTitle + &quot; - Portal Edukasi Kurikulum Merdeka TJKT, Pemrograman Web, Cisco, dan Presensi Siswa SMK bersama Simon Murdani Yusuf.&quot;' name='description'/>
+  <b:if cond='data:blog.pageType == &quot;item&quot;'>
+    <meta expr:content='data:blog.pageName + &quot; — Materi Kurikulum Merdeka TJKT &amp; Koding SMK lengkap dengan diagram visual dan latihan soal di SIMONMURD.COM.&quot;' name='description'/>
+  <b:else/>
+    <meta expr:content='data:blog.pageTitle + &quot; - Portal Edukasi Kurikulum Merdeka TJKT, Pemrograman Web, Cisco, dan Presensi Siswa SMK bersama Simon Murdani Yusuf.&quot;' name='description'/>
+  </b:if>
 </b:if>
 <meta content='Simon Murdani Yusuf' name='author'/>
 <meta content='index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1' name='robots'/>
 <link expr:href='data:blog.canonicalUrl' rel='canonical'/>
 
 <!-- OpenGraph & Twitter Cards -->
+<meta content='id_ID' property='og:locale'/>
 <meta expr:content='data:blog.title' property='og:site_name'/>
 <meta expr:content='data:blog.pageTitle' property='og:title'/>
+<b:if cond='data:blog.metaDescription'>
+  <meta expr:content='data:blog.metaDescription' property='og:description'/>
+<b:else/>
+  <meta expr:content='data:blog.pageName + &quot; — Materi Kurikulum Merdeka TJKT &amp; Koding SMK di SIMONMURD.COM.&quot;' property='og:description'/>
+</b:if>
+<b:if cond='data:blog.pageType == &quot;item&quot;'>
+  <meta content='article' property='og:type'/>
+<b:else/>
+  <meta content='website' property='og:type'/>
+</b:if>
 <meta expr:content='data:blog.canonicalUrl' property='og:url'/>
 <b:if cond='data:blog.postImageUrl'>
   <meta expr:content='data:blog.postImageUrl' property='og:image'/>
+  <meta expr:content='data:blog.postImageUrl' name='twitter:image'/>
+  <meta content='summary_large_image' name='twitter:card'/>
+<b:else/>
+  <meta content='https://www.simonmurd.com/favicon.ico' property='og:image'/>
+  <meta content='https://www.simonmurd.com/favicon.ico' name='twitter:image'/>
+  <meta content='summary' name='twitter:card'/>
 </b:if>
-<meta content='summary_large_image' name='twitter:card'/>
+<meta expr:content='data:blog.pageTitle' name='twitter:title'/>
+<b:if cond='data:blog.metaDescription'>
+  <meta expr:content='data:blog.metaDescription' name='twitter:description'/>
+<b:else/>
+  <meta expr:content='data:blog.pageName + &quot; — Materi Kurikulum Merdeka TJKT &amp; Koding SMK di SIMONMURD.COM.&quot;' name='twitter:description'/>
+</b:if>
 
 <!-- Speed Optimization (Preconnect) -->
 <link href='//fonts.googleapis.com' rel='dns-prefetch'/>
@@ -7591,5 +7921,25 @@ export const SEO_HEAD_SNIPPET = `<!-- POTONGAN KODE SEO & SCHEMA.ORG UNTUK <HEAD
     "query-input": "required name=search_term_string"
   }
 }
-</script>`;
+</script>
+<b:if cond='data:blog.pageType == &quot;item&quot;'>
+<script type='application/ld+json'>
+{
+  &quot;@context&quot;: &quot;https://schema.org&quot;,
+  &quot;@type&quot;: [&quot;BlogPosting&quot;, &quot;LearningResource&quot;],
+  &quot;mainEntityOfPage&quot;: &quot;<data:blog.canonicalUrl/>&quot;,
+  &quot;url&quot;: &quot;<data:blog.canonicalUrl/>&quot;,
+  &quot;headline&quot;: &quot;<data:blog.pageName/>&quot;,
+  &quot;inLanguage&quot;: &quot;id-ID&quot;,
+  &quot;author&quot;: {
+    &quot;@type&quot;: &quot;Person&quot;,
+    &quot;name&quot;: &quot;Simon Murdani Yusuf&quot;
+  },
+  &quot;publisher&quot;: {
+    &quot;@type&quot;: &quot;Organization&quot;,
+    &quot;name&quot;: &quot;SIMONMURD.COM&quot;
+  }
+}
+</script>
+</b:if>`;
 

@@ -68,4 +68,41 @@ test('extractBloggerPostFromHtml parses title, labels, clean post-body HTML, and
   assert.ok(!extracted.postBodyHtml.includes('adsbygoogle'));
   assert.ok(extracted.postBodyHtml.includes('Port Trunk IEEE 802.1Q'));
   assert.equal(extracted.hasGoogleSheet, false);
+  assert.equal(extracted.metaDescription, '');
+  assert.equal(extracted.hasCustomSearchDescription, false);
+});
+
+test('extractBloggerPostFromHtml distinguishes custom Search Description from generic theme fallback', () => {
+  const customHtml = `
+    <html>
+      <head>
+        <title>K3LH Bab 1 | Simonmurd</title>
+        <meta name="description" content="Pelajari prinsip K3LH lab komputer SMK TJKT: UU No 1/1970, jarak monitor, posisi duduk ergonomis, dan kuis interaktif."/>
+      </head>
+      <body>
+        <div class="post-body">
+          <p>Materi keselamatan kerja laboratorium komputer sangat penting bagi siswa kelas X TJKT.</p>
+        </div>
+      </body>
+    </html>
+  `;
+  const customRes = extractBloggerPostFromHtml(customHtml, 'https://www.simonmurd.com/2021/07/k3lh.html');
+  assert.equal(customRes.hasCustomSearchDescription, true);
+  assert.ok(customRes.metaDescription.includes('prinsip K3LH'));
+
+  const fallbackHtml = `
+    <html>
+      <head>
+        <title>K3LH Bab 1 | Simonmurd</title>
+        <meta content="K3LH Bab 1 - Portal Edukasi Kurikulum Merdeka TJKT, Pemrograman Web, Cisco, dan Presensi Siswa SMK bersama Simon Murdani Yusuf." name="description"/>
+      </head>
+      <body>
+        <div class="post-body">
+          <p>Materi keselamatan kerja laboratorium komputer sangat penting bagi siswa kelas X TJKT.</p>
+        </div>
+      </body>
+    </html>
+  `;
+  const fallbackRes = extractBloggerPostFromHtml(fallbackHtml, 'https://www.simonmurd.com/2021/07/k3lh.html');
+  assert.equal(fallbackRes.hasCustomSearchDescription, false);
 });

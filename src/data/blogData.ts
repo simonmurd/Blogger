@@ -373,6 +373,101 @@ Fitur utama yang dapat diakses:
 - Unduh Modul PDF dan Lembar Kerja Siswa (LKS)
 - Unggah Bukti Praktik Lab / Packet Tracer (.pkt)
 - Akses Tautan Khusus Jurusan TJKT`
+  },
+  {
+    id: "post-4",
+    title: "Penerapan K3LH, Alat Ukur Jaringan & Kabel Serat Optik (Dasar TJKT Fase E)",
+    category: "Komputer dan Jaringan Dasar",
+    categorySlug: "Komputer%20dan%20Jaringan%20Dasar",
+    date: "9 Okt 2026",
+    readTime: "5 menit baca",
+    slug: "k3lh-alat-ukur-jaringan-serat-optik-fase-e",
+    excerpt: "Prosedur keselamatan kerja bengkel TJKT (APD, anti-statis ESD, bekerja di ketinggian) serta penggunaan LAN Tester, Optical Power Meter (OPM), dan OTDR.",
+    tags: ["K3LH", "Alat Ukur", "Fiber Optik", "Fase E", "Kelas X"],
+    content: `Dalam **Fase E Dasar-Dasar Teknik Jaringan Komputer dan Telekomunikasi (TJKT)**, keselamatan kerja serta ketelitian penggunaan alat ukur merupakan fondasi wajib sebelum menangani instalasi jaringan produksi.
+
+### Standar K3LH & Pengujian Media Transmisi:
+1. Gunakan gelang anti-statis (ESD Wrist Strap) saat menyentuh komponen motherboard, RAM, maupun modul SFP transceiver.
+2. Terapkan body harness dan helm proyek ketika melakukan penarikan kabel udara (aerial cable) atau pemasangan radio wireless di menara.
+3. Verifikasi kontinuitas pin RJ-45 memakai LAN Cable Tester dan ukur redaman serat optik (dBm) dengan Optical Power Meter (OPM).`,
+    codeSnippet: {
+      language: "bash",
+      code: `# Checklist Ambang Batas Uji Optik & Kabel UTP:
+# 1. UTP Cat6 Straight (TIA/EIA-568B) -> Pin 1-8 berurutan, panjang <= 100 meter
+# 2. OPM Fiber Singlemode (1310nm/1550nm) -> Redaman normal -8 dBm s.d. -24 dBm
+# 3. Fusion Splicer Loss -> Target redaman sambungan <= 0.05 dB`
+    }
+  },
+  {
+    id: "post-5",
+    title: "Konfigurasi DNS Server BIND9 & DHCP Server pada Debian Linux (ASJ Fase F)",
+    category: "Administrasi Sistem Jaringan",
+    categorySlug: "Administrasi%20Sistem%20Jaringan",
+    date: "2 Okt 2026",
+    readTime: "7 menit baca",
+    slug: "konfigurasi-dns-bind9-dhcp-debian-asj",
+    excerpt: "Langkah terstruktur instalasi layanan DNS resolver lokal (BIND9) dan distribusi IP otomatis (ISC-DHCP-Server) untuk lingkungan lab sekolah Debian 12.",
+    tags: ["Debian", "DNS Server", "DHCP", "ASJ", "Kelas XI"],
+    content: `Layanan jaringan berbasis server Linux merupakan kompetensi inti **Administrasi Sistem Jaringan (ASJ) Kelas XI/XII TJKT**. Integrasi DNS dan DHCP memudahkan klien di laboratorium memperoleh IP sekaligus mengakses portal lokal melalui domain sekolah.
+
+### Tahapan Konfigurasi Inti di Debian Server:
+1. Tetapkan IP statis pada interface server agar layanan DNS dan DHCP memiliki alamat tetap.
+2. Definisikan forward zone dan reverse zone pada \`/etc/bind/named.conf.local\`.
+3. Uji resolusi domain memakai \`dig\` / \`nslookup\` dan pastikan lease DHCP tercatat aktif.`,
+    codeSnippet: {
+      language: "bash",
+      code: `# Instalasi & verifikasi layanan DNS + DHCP di Debian:
+sudo apt update && sudo apt install -y bind9 isc-dhcp-server dnsutils
+sudo named-checkconf && sudo named-checkzone lab.simonmurd.com /etc/bind/db.simonmurd
+sudo systemctl restart bind9 isc-dhcp-server
+dig @192.168.10.1 portal.lab.simonmurd.com +short`
+    }
+  },
+  {
+    id: "post-6",
+    title: "Konfigurasi Firewall Mikrotik, NAT Masquerade & Keamanan Port (Fase F XI TJKT)",
+    category: "Keamanan Jaringan",
+    categorySlug: "Keamanan%20Jaringan",
+    date: "25 Sep 2026",
+    readTime: "6 menit baca",
+    slug: "konfigurasi-firewall-mikrotik-nat-keamanan-port",
+    excerpt: "Panduan penerapan filter rule RouterOS Mikrotik untuk melindungi jaringan sekolah dari akses port tidak sah serta mengatur NAT Masquerade ke WAN.",
+    tags: ["Mikrotik", "Firewall", "Keamanan Jaringan", "NAT", "Kelas XI"],
+    content: `Pengamanan perimeter jaringan pada **Keamanan Jaringan Fase F Kelas XI TJKT** dimulai dengan membatasi trafik masuk (\`input\` dan \`forward\`) pada router gateway sekaligus memblokir pemindaian port yang mencurigakan.
+
+### Prinsip Pengamanan Router Gateway:
+1. Izinkan trafik berstatus \`established,related\` agar koneksi balik dari internet tetap berjalan lancar.
+2. Tutup port manajemen dari antarmuka publik WAN dan batasi akses Winbox/SSH hanya dari subnet admin.`,
+    codeSnippet: {
+      language: "bash",
+      code: `# Aturan dasar Firewall & NAT RouterOS Mikrotik:
+/ip firewall nat add chain=srcnat out-interface=ether1-WAN action=masquerade
+/ip firewall filter add chain=input connection-state=established,related action=accept
+/ip firewall filter add chain=input in-interface=ether1-WAN protocol=tcp dst-port=22,23,8291 action=drop`
+    }
+  },
+  {
+    id: "post-7",
+    title: "Perakitan Komputer, Konfigurasi BIOS/UEFI & Instalasi OS Dasar (Kelas X TJKT)",
+    category: "Dasar-Dasar TJKT",
+    categorySlug: "Dasar%20Dasar%20Kejuruan%20rev%202025",
+    date: "18 Sep 2026",
+    readTime: "5 menit baca",
+    slug: "perakitan-komputer-bios-uefi-instalasi-os-kelas-x",
+    excerpt: "Prosedur sistematis merakit PC praktikum, membaca kode beep POST, mengatur boot order UEFI/GPT, serta instalasi driver pasca-instalasi sistem operasi.",
+    tags: ["Perakitan PC", "BIOS UEFI", "Sistem Operasi", "Fase E", "Kelas X"],
+    content: `Kompetensi perakitan perangkat keras dan instalasi sistem operasi merupakan pijakan utama **Dasar-Dasar TJKT Kelas X (Fase E)** sebelum siswa melangkah ke administrasi jaringan dan server.
+
+### Alur Praktik Lab Perakitan & Instalasi:
+1. Pasang prosesor, modul RAM DDR4/DDR5, dan SSD M.2 NVMe di atas alas anti-statis sebelum memasang motherboard ke casing.
+2. Masuk ke menu UEFI Setup untuk memverifikasi deteksi storage, mengaktifkan mode AHCI/NVMe, dan menentukan USB bootable.`,
+    codeSnippet: {
+      language: "bash",
+      code: `# Verifikasi perangkat & partisi pasca-instalasi Linux/Windows:
+lsblk -f
+efibootmgr -v
+ip -br addr && ping -c 3 8.8.8.8`
+    }
   }
 ];
 
@@ -471,5 +566,11 @@ export const SEO_CHECKLIST = [
     status: "pass",
     detail: "30+ label acak dikelompokkan rapi ke dalam accordion Fase E, Fase F XI, Fase F XII, dan Absen sehingga layar ponsel tidak tenggelam.",
     impact: "Sangat Tinggi (Bounce rate turun, siswa lebih cepat menemukan materi)"
+  },
+  {
+    title: "Standar 8 Postingan Beranda (Grid 2×4 Seimbang)",
+    status: "pass",
+    detail: "Tata letak halaman utama mendukung 8 postingan per halaman (setel Number of posts on main page = 8 di Blogger) dengan penyeimbang baris otomatis.",
+    impact: "Tinggi (Katalog modul di beranda lengkap dan rapi tanpa ruang kosong)"
   }
 ];

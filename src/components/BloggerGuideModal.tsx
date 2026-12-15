@@ -90,9 +90,12 @@ export const BloggerGuideModal: React.FC<BloggerGuideModalProps> = ({ isOpen, on
                 4
               </div>
               <div>
-                <h4 className="font-bold text-white mb-1">Pengaturan Versi Seluler di Blogger</h4>
+                <h4 className="font-bold text-white mb-1">Setel &ldquo;Number of posts on main page&rdquo; ke 8</h4>
                 <p className="text-xs text-slate-400">
-                  Pastikan pengaturan seluler Blogger diatur ke <strong>"Khusus / Desktop"</strong> agar kode responsive baru aktif sepenuhnya (Blogger &rarr; Tema &rarr; Setelan Seluler &rarr; Pilih "Desktop"). Karena tema baru ini sudah 100% responsive mandiri tanpa butuh template seluler default Blogger yang kaku.
+                  Agar tata letak kartu beranda Simonmurd tampil seimbang (grid responsif <strong>8 kartu artikel / 2×4</strong>), buka dasbor Blogger &rarr; <strong>Setelan (Settings)</strong> &rarr; bagian <strong>Postingan (Posts)</strong> &rarr; ubah <strong>&ldquo;Maksimal postingan yang ditampilkan di halaman utama&rdquo; / &ldquo;Number of posts on main page&rdquo;</strong> menjadi <strong>8</strong>, lalu klik Simpan.
+                </p>
+                <p className="text-[11px] text-sky-300/90 mt-1.5 bg-sky-950/40 border border-sky-800/50 rounded-lg px-2.5 py-1.5">
+                  <strong>Catatan Auto-Pagination Blogger:</strong> Jika artikel panjang/berisi diagram SVG (&plusmn;45–65 KB/post), server Blogger terkadang memangkas beranda menjadi 3 pos. Tema XML Simonmurd sudah dilengkapi <strong>Auto-Hydrator 8 Postingan</strong> yang otomatis melengkapi kartu hingga 8 di beranda/label tanpa perlu mengedit pos lama. Untuk pos baru, setel juga <strong>Setelan &rarr; Feed situs &rarr; Izinkan feed blog = Hingga batas lanjut (Until Jump Break)</strong>.
                 </p>
               </div>
             </div>
@@ -102,9 +105,21 @@ export const BloggerGuideModal: React.FC<BloggerGuideModalProps> = ({ isOpen, on
                 5
               </div>
               <div>
+                <h4 className="font-bold text-white mb-1">Pengaturan Versi Seluler di Blogger</h4>
+                <p className="text-xs text-slate-400">
+                  Pastikan pengaturan seluler Blogger diatur ke <strong>&ldquo;Khusus / Desktop&rdquo;</strong> agar kode responsive baru aktif sepenuhnya (Blogger &rarr; Tema &rarr; Setelan Seluler &rarr; Pilih &ldquo;Desktop&rdquo;). Karena tema baru ini sudah 100% responsive mandiri tanpa butuh template seluler default Blogger yang kaku.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3">
+              <div className="w-6 h-6 rounded-full bg-blue-600 text-white font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                6
+              </div>
+              <div>
                 <h4 className="font-bold text-white mb-1">Atur Deskripsi Penelusuran di Setelan Blogger</h4>
                 <p className="text-xs text-slate-400">
-                  Buka menu <strong>Setelan &rarr; Tag Meta &rarr; Aktifkan Deskripsi Penelusuran</strong>. Masukkan deskripsi ringkas (misal: "Portal Edukasi TJKT dan Kurikulum Merdeka Simon Murdani Yusuf"). Hal ini membuat Google menampilkan rangkuman tepat di hasil pencarian.
+                  Buka menu <strong>Setelan &rarr; Tag Meta &rarr; Aktifkan Deskripsi Penelusuran</strong>. Masukkan deskripsi ringkas (misal: &ldquo;Portal Edukasi TJKT dan Kurikulum Merdeka Simon Murdani Yusuf&rdquo;). Hal ini membuat Google menampilkan rangkuman tepat di hasil pencarian.
                 </p>
               </div>
             </div>

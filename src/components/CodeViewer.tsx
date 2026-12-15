@@ -97,7 +97,7 @@ export const CodeViewer: React.FC = () => {
       {/* Info notice bar */}
       <div className="px-4 py-2 bg-slate-950/60 border-b border-slate-800/80 text-[11px] text-slate-400 flex items-center justify-between">
         <div>
-          {activeTab === 'full' && '💡 Salin seluruh kode ini, lalu tempel di Blogger: Tema > Edit HTML (Ganti seluruh isi lama).'}
+          {activeTab === 'full' && '💡 Salin seluruh kode XML Simonmurd ini ke Blogger: Tema > Edit HTML, lalu setel Number of posts on main page = 8 di Setelan > Postingan.'}
           {activeTab === 'sidebar' && '💡 Kode modular ini siap dipakai di widget Tata Letak (Layout) Blogger bertipe HTML/JavaScript.'}
           {activeTab === 'seo' && '💡 Bagian <head> ini telah dioptimalkan dengan title dinamis, canonical URL, preconnect font, dan Schema.org JSON-LD.'}
         </div>

@@ -166,6 +166,18 @@ export const SeoAuditPanel: React.FC = () => {
                   Satu pusat Portal Siswa 3-tab terpadu di Sidebar (dengan tombol akses cepat di ponsel).
                 </td>
               </tr>
+
+              <tr>
+                <td className="py-3 px-3 font-semibold text-white">Kapasitas Feed Beranda (Homepage)</td>
+                <td className="py-3 px-3 text-red-300 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  Terbatas 3 artikel acak satu kolom memanjang tanpa penyeimbang baris.
+                </td>
+                <td className="py-3 px-3 text-emerald-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  Standar 8 postingan per halaman (grid responsif 2×4 seimbang; setel Number of posts on main page = 8).
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>
