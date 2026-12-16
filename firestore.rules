@@ -14,27 +14,18 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'simonmurdani@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+    function isAuthorizedOwner() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'simonmurdani@gmail.com';
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isVerifiedOwner(ownerUid) {
-      return isVerifiedUser() && ownerUid is string && (request.auth.uid == ownerUid || isAdmin());
+    function isOwnerDoc(ownerUid) {
+      return isAuthorizedOwner() && ownerUid is string && request.auth.uid == ownerUid;
     }
 
     function isOptionalString(data, field, maxLen) {
@@ -164,36 +155,122 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
-    // Boot-time Firestore connectivity probe
+    function isValidAgentQueueJob(data) {
+      return data.keys().hasAll([
+        'id', 'ownerUid', 'chapterId', 'title', 'taskType', 'instruction',
+        'priority', 'attempts', 'maxAttempts', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerUid', 'chapterId', 'catalogId', 'title', 'nomorBab', 'mapel',
+        'taskType', 'instruction', 'priority', 'attempts', 'maxAttempts', 'status',
+        'scoreBefore', 'scoreAfter', 'heartbeatAt', 'startedAt', 'completedAt',
+        'lastError', 'lastResultSummary', 'providerUsed', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+      && data.chapterId is string && data.chapterId.size() >= 1 && data.chapterId.size() <= 128
+      && isOptionalString(data, 'catalogId', 128)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+      && isOptionalString(data, 'nomorBab', 64)
+      && isOptionalString(data, 'mapel', 200)
+      && data.taskType in [
+        'upgrade_100', 'audit_below_100', 'fix_svg', 'optimize_materi_seo',
+        'bank_soal', 'generate_fase_f', 'custom_command'
+      ]
+      && data.instruction is string && data.instruction.size() >= 1 && data.instruction.size() <= 1500
+      && (data.priority is int || data.priority is float) && data.priority >= 0 && data.priority <= 10000
+      && data.attempts is int && data.attempts >= 0 && data.attempts <= 20
+      && data.maxAttempts is int && data.maxAttempts >= 1 && data.maxAttempts <= 10
+      && data.status in ['queued', 'running', 'completed', 'paused', 'failed']
+      && isOptionalNumber(data, 'scoreBefore')
+      && isOptionalNumber(data, 'scoreAfter')
+      && isOptionalString(data, 'heartbeatAt', 64)
+      && isOptionalString(data, 'startedAt', 64)
+      && isOptionalString(data, 'completedAt', 64)
+      && isOptionalString(data, 'lastError', 500)
+      && isOptionalString(data, 'lastResultSummary', 1000)
+      && isOptionalString(data, 'providerUsed', 120)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAgentQueueControl(data) {
+      return data.keys().hasAll([
+        'id', 'ownerUid', 'isPaused', 'staleThresholdMinutes', 'batchSize',
+        'totalCompletedCount', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerUid', 'isPaused', 'staleThresholdMinutes', 'batchSize',
+        'lastBatchAt', 'lastBatchSummary', 'lastTriggerSource',
+        'totalCompletedCount', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+      && data.isPaused is bool
+      && data.staleThresholdMinutes is int && data.staleThresholdMinutes >= 1 && data.staleThresholdMinutes <= 120
+      && data.batchSize is int && data.batchSize >= 1 && data.batchSize <= 10
+      && isOptionalString(data, 'lastBatchAt', 64)
+      && isOptionalString(data, 'lastBatchSummary', 1000)
+      && isOptionalString(data, 'lastTriggerSource', 120)
+      && data.totalCompletedCount is int && data.totalCompletedCount >= 0 && data.totalCompletedCount <= 100000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAgentConversationMessage(data) {
+      return data.keys().hasAll([
+        'id', 'ownerUid', 'sessionId', 'role', 'intent', 'content', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerUid', 'sessionId', 'role', 'intent', 'content',
+        'quickActions', 'contextSummary', 'providerUsed', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+      && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 128
+      && data.role in ['user', 'assistant']
+      && data.intent in ['chat_analysis', 'execute_command', 'queue_action', 'system_summary']
+      && data.content is string && data.content.size() >= 1 && data.content.size() <= 8000
+      && (!('quickActions' in data) || (
+        data.quickActions is list &&
+        data.quickActions.size() <= 6 &&
+        (data.quickActions.size() == 0 || data.quickActions[0] is map)
+      ))
+      && isOptionalString(data, 'contextSummary', 1000)
+      && isOptionalString(data, 'providerUsed', 120)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Boot-time Firestore connectivity probe (owner-only)
     match /test/connection {
-      allow get: if isSignedIn();
+      allow get: if isAuthorizedOwner();
       allow list, write: if false;
     }
 
     match /admins/{uid} {
-      allow get: if isVerifiedOwner(uid);
+      allow get: if isOwnerDoc(uid);
       allow list, write: if false;
     }
 
     match /chapters/{chapterId} {
-      allow get: if isValidId(chapterId) && isVerifiedUser() && (resource == null || isVerifiedOwner(existing().ownerUid));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow get: if isValidId(chapterId) && isAuthorizedOwner() && (resource == null || isOwnerDoc(existing().ownerUid));
+      allow list: if isAuthorizedOwner() && existing().ownerUid == request.auth.uid;
       allow create: if isValidId(chapterId)
-        && isVerifiedUser()
+        && isAuthorizedOwner()
         && isValidChapter(incoming())
         && incoming().id == chapterId
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(chapterId)
-        && isVerifiedOwner(existing().ownerUid)
+        && isOwnerDoc(existing().ownerUid)
         && isValidChapter(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly(['blogger_post_id', 'blogger_url', 'status', 'updated_at', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['catatan_audit_ai', 'last_audit_score', 'last_audit_report', 'updated_at', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -202,90 +279,165 @@ service cloud.firestore {
             'visual_assets', 'catatan_audit_ai', 'last_audit_score', 'last_audit_report', 'updatedAt'
           ])
         );
-      allow delete: if isValidId(chapterId) && isVerifiedOwner(existing().ownerUid);
+      allow delete: if isValidId(chapterId) && isOwnerDoc(existing().ownerUid);
     }
 
     match /questions/{questionId} {
-      allow get: if isValidId(questionId) && isVerifiedUser() && (resource == null || isVerifiedOwner(existing().ownerUid));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow get: if isValidId(questionId) && isAuthorizedOwner() && (resource == null || isOwnerDoc(existing().ownerUid));
+      allow list: if isAuthorizedOwner() && existing().ownerUid == request.auth.uid;
       allow create: if isValidId(questionId)
-        && isVerifiedUser()
+        && isAuthorizedOwner()
         && isValidQuestionBank(incoming())
         && incoming().id == questionId
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(questionId)
-        && isVerifiedOwner(existing().ownerUid)
+        && isOwnerDoc(existing().ownerUid)
         && isValidQuestionBank(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'chapterId', 'mapel', 'judulBab', 'pilihan_ganda', 'esai',
-            'praktik', 'praktik_detail', 'sourceModel', 'updated_at', 'updatedAt'
-          ])
-        );
-      allow delete: if isValidId(questionId) && isVerifiedOwner(existing().ownerUid);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'chapterId', 'mapel', 'judulBab', 'pilihan_ganda', 'esai',
+          'praktik', 'praktik_detail', 'sourceModel', 'updated_at', 'updatedAt'
+        ]);
+      allow delete: if isValidId(questionId) && isOwnerDoc(existing().ownerUid);
     }
 
     match /cms_settings/{settingId} {
-      allow get: if isValidId(settingId) && isVerifiedUser() && (
+      allow get: if isValidId(settingId) && isAuthorizedOwner() && (
         resource == null
-          ? (settingId == ('workspace-' + request.auth.uid) || isAdmin())
-          : isVerifiedOwner(existing().ownerUid)
+          ? settingId == ('workspace-' + request.auth.uid)
+          : isOwnerDoc(existing().ownerUid)
       );
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isAuthorizedOwner() && existing().ownerUid == request.auth.uid;
       allow create: if isValidId(settingId)
-        && isVerifiedUser()
+        && isAuthorizedOwner()
         && isValidCmsSetting(incoming())
         && incoming().id == settingId
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(settingId)
-        && isVerifiedOwner(existing().ownerUid)
+        && isOwnerDoc(existing().ownerUid)
         && isValidCmsSetting(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'appsScriptUrl', 'oauthClientId', 'bloggerBlogId', 'activePostId',
-            'migratedAt', 'migratedChapterCount', 'allowCrossProviderFailover',
-            'keyPoolMetadata', 'updatedAt'
-          ])
-        );
-      allow delete: if isValidId(settingId) && isVerifiedOwner(existing().ownerUid);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'appsScriptUrl', 'oauthClientId', 'bloggerBlogId', 'activePostId',
+          'migratedAt', 'migratedChapterCount', 'allowCrossProviderFailover',
+          'keyPoolMetadata', 'updatedAt'
+        ]);
+      allow delete: if isValidId(settingId) && isOwnerDoc(existing().ownerUid);
     }
 
     match /agent_logs/{logId} {
-      allow get: if isValidId(logId) && isVerifiedUser() && (resource == null || isVerifiedOwner(existing().ownerUid));
-      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow get: if isValidId(logId) && isAuthorizedOwner() && (resource == null || isOwnerDoc(existing().ownerUid));
+      allow list: if isAuthorizedOwner() && existing().ownerUid == request.auth.uid;
       allow create: if isValidId(logId)
-        && isVerifiedUser()
+        && isAuthorizedOwner()
         && isValidAgentLog(incoming())
         && incoming().id == logId
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(logId)
-        && isVerifiedOwner(existing().ownerUid)
+        && isOwnerDoc(existing().ownerUid)
         && isValidAgentLog(incoming())
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'detail', 'updatedAt']);
+      allow delete: if isValidId(logId) && isOwnerDoc(existing().ownerUid);
+    }
+
+    match /agent_queues/{queueId} {
+      allow get: if isValidId(queueId) && isAuthorizedOwner() && (resource == null || isOwnerDoc(existing().ownerUid));
+      allow list: if isAuthorizedOwner() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(queueId)
+        && isAuthorizedOwner()
+        && isValidAgentQueueJob(incoming())
+        && incoming().id == queueId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(queueId)
+        && isOwnerDoc(existing().ownerUid)
+        && isValidAgentQueueJob(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'detail', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'heartbeatAt', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'nomorBab', 'mapel', 'taskType', 'instruction', 'priority',
+            'attempts', 'maxAttempts', 'status', 'scoreBefore', 'scoreAfter',
+            'heartbeatAt', 'startedAt', 'completedAt', 'lastError',
+            'lastResultSummary', 'providerUsed', 'updatedAt'
+          ])
         );
-      allow delete: if isValidId(logId) && isVerifiedOwner(existing().ownerUid);
+      allow delete: if isValidId(queueId) && isOwnerDoc(existing().ownerUid);
+    }
+
+    match /agent_queue_controls/{controlId} {
+      allow get: if isValidId(controlId) && isAuthorizedOwner() && (
+        resource == null
+          ? controlId == ('queue-control-' + request.auth.uid)
+          : isOwnerDoc(existing().ownerUid)
+      );
+      allow list: if isAuthorizedOwner() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(controlId)
+        && isAuthorizedOwner()
+        && isValidAgentQueueControl(incoming())
+        && incoming().id == controlId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(controlId)
+        && isOwnerDoc(existing().ownerUid)
+        && isValidAgentQueueControl(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['isPaused', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'isPaused', 'staleThresholdMinutes', 'batchSize',
+            'lastBatchAt', 'lastBatchSummary', 'lastTriggerSource',
+            'totalCompletedCount', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(controlId) && isOwnerDoc(existing().ownerUid);
+    }
+
+    match /agent_conversations/{messageId} {
+      allow get: if isValidId(messageId) && isAuthorizedOwner() && (resource == null || isOwnerDoc(existing().ownerUid));
+      allow list: if isAuthorizedOwner() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(messageId)
+        && isAuthorizedOwner()
+        && isValidAgentConversationMessage(incoming())
+        && incoming().id == messageId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(messageId)
+        && isOwnerDoc(existing().ownerUid)
+        && isValidAgentConversationMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'content', 'quickActions', 'contextSummary', 'providerUsed', 'updatedAt'
+        ]);
+      allow delete: if isValidId(messageId) && isOwnerDoc(existing().ownerUid);
     }
   }
 }

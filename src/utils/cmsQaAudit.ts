@@ -11,6 +11,7 @@ import type {
   ProBloggerAuditReport,
   ProMediaAuditItem,
 } from '../types/erlanggaCms';
+import { TJKT_FASE_F_CATALOG, matchCatalogItemToPost } from '../data/tjktFaseFCatalog';
 
 export interface DeterministicRubricReport {
   completedRubrics: number;
@@ -521,9 +522,9 @@ export function buildProBloggerAuditReport(post: ErlanggaCmsPost): ProBloggerAud
       });
     }
 
-    // Check paragraph readability (long wall-of-text > 120 words)
+    // Check paragraph readability (long wall-of-text > 105 words)
     const pMatches = sub.uraian_html.match(/<p\b[^>]*>[\s\S]*?<\/p>/gi) || [];
-    const hasWallOfText = pMatches.some((p) => stripTags(p).split(/\s+/).length > 120);
+    const hasWallOfText = pMatches.some((p) => stripTags(p).split(/\s+/).length > 105);
     if (hasWallOfText || (plain.length > 500 && !/<(ul|ol|table|h3)\b/i.test(sub.uraian_html))) {
       contentAndSeo.push({
         id: `seo-readability-${sub.kode_sub}`,
@@ -531,7 +532,7 @@ export function buildProBloggerAuditReport(post: ErlanggaCmsPost): ProBloggerAud
         category: 'seo_structure',
         section: `Sub-Bab ${sub.kode_sub}`,
         message: `Paragraf pada Sub-Bab ${sub.kode_sub} cukup panjang atau belum dipecah ke poin/sub-heading H3/tabel ringkas.`,
-        suggested_fix: `Pecah uraian panjang di Sub-Bab ${sub.kode_sub} menjadi paragraf pendek (2–4 kalimat), daftar poin, atau tabel perbandingan.`,
+        suggested_fix: `Pecah uraian panjang di Sub-Bab ${sub.kode_sub} menjadi paragraf pendek (2–4 kalimat / < 90 kata), daftar poin, atau tabel perbandingan.`,
         quick_target: 'editor',
         resolved: false,
       });
@@ -813,7 +814,7 @@ export function evaluateFiveGateQc(
     { key: 'materi_cli', ratio: breakdown.akurasiTeknis / 25, label: 'Akurasi Teknis & CLI' },
     { key: 'pedagogi', ratio: breakdown.pedagogiErlangga / 20, label: 'Pedagogi Erlangga & Tabel' },
     { key: 'svg', ratio: breakdown.validitasSvg / 20, label: 'Validitas Diagram SVG' },
-    { key: 'bahasa_kata', ratio: breakdown.bahasaHtml / 15, label: 'Panjang Kata (1.500–2.200) & HTML' },
+    { key: 'bahasa_kata', ratio: breakdown.bahasaHtml / 15, label: 'Panjang Kata (1.500–2.500) & HTML' },
     { key: 'soal_15', ratio: breakdown.kualitasSoal / 20, label: 'Kelengkapan 15 Soal HOTS' },
   ];
   dimensions.sort((a, b) => a.ratio - b.ratio);
@@ -822,7 +823,7 @@ export function evaluateFiveGateQc(
   const autoNotes: string[] = [...(options?.editorialNotes || [])];
   if (!hasCliBlock) autoNotes.push('Tambahkan blok perintah CLI MikroTik/Linux/Cisco (<pre><code>) agar Akurasi Teknis maksimal.');
   if (!hasComparisonTable) autoNotes.push('Tambahkan minimal 1 tabel perbandingan (<table>) pada sub-bab materi.');
-  if (wordCount < 1450) autoNotes.push(`Total kata saat ini ${wordCount} kata; target standar buku Erlangga 1.500–2.200 kata.`);
+  if (wordCount < 1450) autoNotes.push(`Total kata saat ini ${wordCount} kata; target standar buku Erlangga 1.500–2.500 kata.`);
   if (!hasValidSvg) autoNotes.push('Tambahkan minimal 1 diagram <svg viewBox="..."> dengan tag penutup valid.');
   if (mcCount < 15) autoNotes.push(`Baru tersedia ${mcCount} soal Pilihan Ganda; lengkapi menjadi 15 soal (5 C1–C2, 6 C3–C4, 4 C5).`);
 
@@ -834,15 +835,15 @@ export function evaluateFiveGateQc(
       scoreLabel: post.sub_bab.length >= 3 ? `${post.sub_bab.length} Sub-Bab` : `${post.sub_bab.length}/3 Sub-Bab`,
       detail:
         post.sub_bab.length >= 3
-          ? 'Judul, CP/TP, dan minimal 3 sub-bab terstruktur sudah lengkap.'
-          : 'Lengkapi minimal 3 sub-bab terstruktur dan rumusan KD/CP.',
+          ? `Judul, CP/TP, dan ${post.sub_bab.length} sub-bab terstruktur (standar 3–5 sub-bab) sudah lengkap.`
+          : 'Lengkapi minimal 3–5 sub-bab terstruktur dan rumusan KD/CP.',
     },
     {
       gate: 2,
       name: 'Gerbang 2 · Penulisan Pedagogis & Teknis',
       passed: wordCount >= 1450 && hasCliBlock && hasComparisonTable && (post.rangkuman || []).length >= 4,
       scoreLabel: `${wordCount} kata`,
-      detail: `Kata: ${wordCount} (target 1.500–2.200) · CLI: ${hasCliBlock ? 'Ada' : 'Belum'} · Tabel: ${hasComparisonTable ? 'Ada' : 'Belum'}`,
+      detail: `Kata: ${wordCount} (target 1.500–2.500) · CLI: ${hasCliBlock ? 'Ada' : 'Belum'} · Tabel: ${hasComparisonTable ? 'Ada' : 'Belum'}`,
       executorEngine: options?.writerEngine,
       executorSlotId: options?.writerSlotId,
     },
@@ -1165,13 +1166,63 @@ export function buildScore100ActionPlan(post: ErlanggaCmsPost): {
   };
 }
 
+export function resolveBookOrClassLabel(post: ErlanggaCmsPost): string {
+  const idMatch = String(post.id || '').match(/^fase-f-b([1-5])-bab-\d+/i);
+  if (idMatch) {
+    return `Buku ${idMatch[1]} Fase F`;
+  }
+  const catMatch = TJKT_FASE_F_CATALOG.find(
+    (item) => item.id === post.id || Boolean(matchCatalogItemToPost(item, [post]))
+  );
+  if (catMatch) {
+    return `Buku ${catMatch.bookNumber} Fase F`;
+  }
+  if (post.blogger_post_id || /^blogger-/i.test(post.id)) {
+    return `Blogger Pro · ${post.meta.labels?.[0] || 'Artikel'}`;
+  }
+  const combined = `${post.meta.mapel || ''} ${post.meta.judul_bab || ''} ${(post.meta.labels || []).join(' ')}`;
+  if (/kelas\s*xii/i.test(combined)) return 'Kelas XII · TJKT';
+  if (/kelas\s*xi\b/i.test(combined)) return 'Kelas XI · TJKT';
+  if (/kelas\s*x\b|kjd|ddpk|dasar-dasar|k3lh|perakitan|sistem operasi/i.test(combined)) {
+    return 'Kelas X · Dasar TJKT';
+  }
+  return post.meta.mapel ? post.meta.mapel.split('(')[0].trim().slice(0, 32) : 'Modul TJKT';
+}
+
+export function hasChapterAuditEvidence(post: ErlanggaCmsPost): boolean {
+  if (typeof post.last_audit_score === 'number' && Number.isFinite(post.last_audit_score)) {
+    return true;
+  }
+  if (
+    post.last_audit_report?.auditedAt ||
+    post.last_audit_report?.fiveGateQc?.evaluatedAt ||
+    post.last_audit_report?.fiveGateQc ||
+    post.last_audit_report?.legacySnapshot
+  ) {
+    return true;
+  }
+  if (Array.isArray(post.catatan_audit_ai) && post.catatan_audit_ai.length > 0) {
+    return true;
+  }
+  return false;
+}
+
 export function scanChaptersBelow100(
   posts: ErlanggaCmsPost[],
-  roundNumber = 1
+  roundNumber = 1,
+  options?: {
+    repairedInSessionIds?: Iterable<string>;
+    auditedInSessionIds?: Iterable<string>;
+  }
 ): Below100ScanSummary {
+  const repairedSet = new Set<string>(options?.repairedInSessionIds || []);
+  const auditedSet = new Set<string>(options?.auditedInSessionIds || []);
   const suggestions: Below100WorkSuggestion[] = [];
   let perfectCount = 0;
   let unauditedCount = 0;
+  let auditedBelow100Count = 0;
+  let repairedInSessionCount = 0;
+  let readyToFinishCount = 0;
 
   for (const post of posts) {
     const plan = buildScore100ActionPlan(post);
@@ -1184,19 +1235,45 @@ export function scanChaptersBelow100(
       auditorSlotId: post.last_audit_report?.fiveGateQc?.auditorSlotId,
     });
     const fiveGateScore = fiveGate.totalScore;
-    const unaudited = typeof post.last_audit_score !== 'number';
-    if (unaudited) unauditedCount += 1;
+    const isRepairedInSession = repairedSet.has(post.id);
+    const isAuditedInSession = auditedSet.has(post.id);
+    const hasAuditRecord = hasChapterAuditEvidence(post) || isRepairedInSession || isAuditedInSession;
+    const unaudited = !hasAuditRecord;
 
     const currentScore =
-      typeof post.last_audit_score === 'number'
+      typeof post.last_audit_score === 'number' && Number.isFinite(post.last_audit_score)
         ? Math.min(post.last_audit_score, proScore, fiveGateScore)
         : Math.min(proScore, fiveGateScore);
 
-    const isTruly100 = !unaudited && currentScore >= 100 && proScore >= 100 && fiveGateScore >= 100;
+    const isTruly100 =
+      hasAuditRecord && currentScore >= 100 && proScore >= 100 && fiveGateScore >= 100;
     if (isTruly100) {
       perfectCount += 1;
       continue;
     }
+
+    if (unaudited) {
+      unauditedCount += 1;
+    } else {
+      auditedBelow100Count += 1;
+      if (isRepairedInSession) repairedInSessionCount += 1;
+    }
+    if (currentScore >= 95) {
+      readyToFinishCount += 1;
+    }
+
+    const processStatus: Below100WorkSuggestion['processStatus'] = isRepairedInSession
+      ? 'repaired_session_below_100'
+      : hasAuditRecord
+      ? 'audited_below_100'
+      : 'unaudited';
+
+    const statusLabel =
+      processStatus === 'repaired_session_below_100'
+        ? 'Sudah Diperbaiki Sesi Ini'
+        : processStatus === 'audited_below_100'
+        ? 'Sudah Diaudit'
+        : 'Belum Diaudit';
 
     const svgGaps = plan.gaps.filter((g) => g.fixTool === 'ai_svg_diagram');
     const needsSvg = !fiveGate.hasValidSvg || fiveGate.breakdown.validitasSvg < 20 || svgGaps.length > 0;
@@ -1222,7 +1299,7 @@ export function scanChaptersBelow100(
 
     const issues: string[] = [];
     if (unaudited) {
-      issues.push('Belum diaudit / skor resmi belum tersimpan.');
+      issues.push('Belum diaudit / belum diproses secara resmi.');
     }
     if (!fiveGate.hasValidSvg) {
       issues.push('Diagram Hero <svg> responsif ber-viewBox belum valid atau hilang.');
@@ -1230,10 +1307,10 @@ export function scanChaptersBelow100(
       issues.push(`${svgGaps.length} diagram SVG inline/caption sub-bab perlu dilengkapi.`);
     }
     if (post.sub_bab.length < 3) {
-      issues.push(`Baru memiliki ${post.sub_bab.length}/3 sub-bab terstruktur.`);
+      issues.push(`Baru memiliki ${post.sub_bab.length}/3 sub-bab terstruktur (target 3–5 sub-bab).`);
     }
     if (fiveGate.wordCount < 1450) {
-      issues.push(`Panjang materi ${fiveGate.wordCount} kata (target 1.500–2.200 kata Erlangga).`);
+      issues.push(`Panjang materi ${fiveGate.wordCount} kata (target 1.500–2.500 kata Erlangga).`);
     }
     if (!fiveGate.hasCliBlock) {
       issues.push('Belum memiliki blok perintah CLI MikroTik/Linux/Cisco (<pre><code>).');
@@ -1279,19 +1356,22 @@ export function scanChaptersBelow100(
       recommendedAction = 'five_gate_upgrade';
     }
 
+    const bookOrClassLabel = resolveBookOrClassLabel(post);
+
     const suggestedInstruction =
       activePillars.length > 1
-        ? `Tuntaskan ${post.meta.nomor_bab} (${post.meta.judul_bab}) dari ${currentScore}/100 menjadi 100/100 dengan memperbaiki: ${issues.slice(0, 4).join('; ')}`
+        ? `Tuntaskan ${bookOrClassLabel} · ${post.meta.nomor_bab} (${post.meta.judul_bab}) dari ${currentScore}/100 menjadi 100/100 dengan memperbaiki: ${issues.slice(0, 4).join('; ')}`
         : recommendedAction === 'fix_svg'
-        ? `Perbaiki diagram <svg> responsif ber-viewBox & caption pada ${post.meta.nomor_bab} (${post.meta.judul_bab}) via Divisi Visual & SVG Lab hingga 100/100.`
+        ? `Perbaiki diagram <svg> responsif ber-viewBox & caption pada ${bookOrClassLabel} · ${post.meta.nomor_bab} (${post.meta.judul_bab}) via Divisi Visual & SVG Lab hingga 100/100.`
         : recommendedAction === 'bank_soal'
-        ? `Lengkapi 15 Pilihan Ganda HOTS + pembahasan, 5 Esai, dan 2 Praktik pada ${post.meta.nomor_bab} (${post.meta.judul_bab}) via Divisi Bank Soal hingga 100/100.`
+        ? `Lengkapi 15 Pilihan Ganda HOTS + pembahasan, 5 Esai, dan 2 Praktik pada ${bookOrClassLabel} · ${post.meta.nomor_bab} (${post.meta.judul_bab}) via Divisi Bank Soal hingga 100/100.`
         : recommendedAction === 'optimize_materi_seo'
-        ? `Perkaya struktur HTML, CLI <pre><code>, tabel <table>, 1.500–2.200 kata, contoh soal & SEO pada ${post.meta.nomor_bab} (${post.meta.judul_bab}) via Divisi Editor Materi & SEO hingga 100/100.`
-        : `Jalankan audit final cross-model dan sinkronkan skor 100/100 untuk ${post.meta.nomor_bab} (${post.meta.judul_bab}) ke Firebase Firestore.`;
+        ? `Perkaya struktur 3–5 sub-bab HTML, CLI <pre><code>, tabel <table>, 1.500–2.500 kata, contoh soal & SEO pada ${bookOrClassLabel} · ${post.meta.nomor_bab} (${post.meta.judul_bab}) via Divisi Editor Materi & SEO hingga 100/100.`
+        : `Jalankan audit final cross-model dan sinkronkan skor 100/100 untuk ${bookOrClassLabel} · ${post.meta.nomor_bab} (${post.meta.judul_bab}) ke Firebase Firestore.`;
 
     suggestions.push({
       chapterId: post.id,
+      bookOrClassLabel,
       nomorBab: post.meta.nomor_bab,
       judulBab: post.meta.judul_bab,
       mapel: post.meta.mapel,
@@ -1299,6 +1379,8 @@ export function scanChaptersBelow100(
       proScore,
       fiveGateScore,
       unaudited,
+      processStatus,
+      statusLabel,
       targetScore: 100,
       recommendedDivision,
       recommendedDivisionLabel,
@@ -1324,6 +1406,9 @@ export function scanChaptersBelow100(
     perfectCount,
     below100Count: suggestions.length,
     unauditedCount,
+    auditedBelow100Count,
+    repairedInSessionCount,
+    readyToFinishCount,
     roundNumber,
     suggestions,
   };

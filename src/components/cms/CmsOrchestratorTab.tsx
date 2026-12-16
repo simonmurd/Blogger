@@ -1,6 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import type {
+  AgentChatQuickAction,
+  AgentConversationMessage,
   AgentDelegationLog,
+  AgentQueueControlState,
+  AgentQueueJob,
   ApiKeySlotMetadata,
   Below100ScanSummary,
   CmsConnectionSettings,
@@ -16,23 +20,22 @@ import {
 } from '../../data/tjktFaseFCatalog';
 import { scanChaptersBelow100 } from '../../utils/cmsQaAudit';
 import {
+  AgentConversationPanel,
+  type PresetCommandOption,
+} from './AgentConversationPanel';
+import { AgentBackgroundQueuePanel } from './AgentBackgroundQueuePanel';
+import {
   Bot,
   Play,
+  Plus,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
-  Sparkles,
-  Square,
   Wand2,
   BookOpen,
-  AlertTriangle,
   CheckCircle2,
-  ArrowRightLeft,
   Database,
   ExternalLink,
   Users,
-  Zap,
-  Globe,
 } from 'lucide-react';
 
 interface CmsOrchestratorTabProps {
@@ -51,7 +54,28 @@ interface CmsOrchestratorTabProps {
   isRunning: boolean;
   runSummary: string | null;
   updatedChapterIds: string[];
+  sessionRepairedIds?: string[];
+  sessionAuditedIds?: string[];
   retryQueue?: OrchestratorRetryItem[];
+  // Conversational Assistant & Background Queue props
+  conversationMessages: AgentConversationMessage[];
+  isChatting: boolean;
+  queueJobs: AgentQueueJob[];
+  queueControl: AgentQueueControlState;
+  cronSecretConfigured: boolean;
+  isProcessingBatch: boolean;
+  isSyncingQueue: boolean;
+  onSendChat: (text: string) => Promise<void>;
+  onQuickAction: (action: AgentChatQuickAction) => Promise<void>;
+  onClearConversation: () => Promise<void>;
+  onPauseQueue: () => Promise<void>;
+  onResumeQueue: () => Promise<void>;
+  onProcessOneBatch: () => Promise<void>;
+  onEnqueueBelow100: () => Promise<void>;
+  onEnqueueChapter: (chapterId: string, instruction: string) => Promise<void>;
+  onRefreshAndRecoverQueue: () => Promise<void>;
+  onRemoveQueueJob: (jobId: string) => Promise<void>;
+  onClearDoneQueueJobs: () => Promise<void>;
   onRunCommand: (
     command: string,
     options?: {
@@ -76,42 +100,55 @@ const AUTO_LOOP_100_PROMPT =
 const AUDIT_BELOW_100_PROMPT =
   'Audit & Saran Skor < 100: pindai seluruh bab dan postingan tersimpan, kelompokkan item berskor di bawah 100/100 atau yang belum diaudit, lalu tampilkan Kartu Saran Pekerjaan Prioritas beserta divisi spesialis terbaiknya.';
 
-const EXAMPLE_COMMANDS: Array<{
-  label: string;
-  prompt: string;
-  includeLegacy?: boolean;
-  scanMode?: 'auto_loop_100' | 'audit_below_100';
-}> = [
+const PRESET_OPTIONS: PresetCommandOption[] = [
+  {
+    label: 'Tanya: Analisis Skor < 100 & Prioritas',
+    prompt:
+      'Analisis kondisi seluruh bab di database saat ini: mana saja yang skornya < 100, belum diaudit, atau kurang SVG, dan sarankan urutan prioritas perbaikan terbaik hari ini.',
+    kind: 'question',
+  },
+  {
+    label: 'Tanya: Status API Key & Antrean',
+    prompt:
+      'Bagaimana status ketersediaan pool API key saat ini, progres Fase F, dan kondisi antrean latar belakang?',
+    kind: 'question',
+  },
   {
     label: 'Auto-Tuntaskan Skor < 100',
     prompt: AUTO_LOOP_100_PROMPT,
+    kind: 'command',
     scanMode: 'auto_loop_100',
   },
   {
     label: 'Audit & Saran Skor < 100',
     prompt: AUDIT_BELOW_100_PROMPT,
+    kind: 'command',
     scanMode: 'audit_below_100',
   },
   {
     label: 'Mode Pabrik Konten (Auto-Pilot Fase F)',
     prompt:
       'Mode Pabrik Konten (Auto-Pilot): kerjakan semua bab yang belum dibuat di Kerangka Kurikulum Fase F (Buku 1 sampai Buku 5) melewati QC 5 Gerbang (wajib skor >= 95/100) lalu simpan ke Firebase Firestore.',
+    kind: 'command',
   },
   {
     label: 'Lengkapi Sisa Buku 3 Fase F',
     prompt:
       'Buatkan semua bab yang belum dibuat di Buku 3 Fase F (termasuk perbaiki Bab 9 Buku 3) lewat Alur 5 Gerbang Erlangga, lengkapi SVG dan 15 soal HOTS, lalu simpan otomatis ke Firebase Firestore.',
+    kind: 'command',
   },
   {
     label: 'Modernisasi Postingan Lama Blogger',
     prompt:
       'Modernisasi semua postingan lama Blogger yang sudah dipindai menjadi Standar Buku Pro 5 Gerbang tanpa mengubah URL asli, label lama, maupun tanggal terbit.',
+    kind: 'command',
     includeLegacy: true,
   },
   {
     label: 'Audit Kelas X + SVG + Soal',
     prompt:
       'Audit semua bab kelas X yang skornya di bawah 90, perbaiki visual SVG-nya pakai agen visual, buatkan soal baru pakai pool aktif, lalu simpan ke Firebase.',
+    kind: 'command',
   },
 ];
 
@@ -131,7 +168,27 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
   isRunning,
   runSummary,
   updatedChapterIds,
+  sessionRepairedIds = [],
+  sessionAuditedIds = [],
   retryQueue = [],
+  conversationMessages,
+  isChatting,
+  queueJobs,
+  queueControl,
+  cronSecretConfigured,
+  isProcessingBatch,
+  isSyncingQueue,
+  onSendChat,
+  onQuickAction,
+  onClearConversation,
+  onPauseQueue,
+  onResumeQueue,
+  onProcessOneBatch,
+  onEnqueueBelow100,
+  onEnqueueChapter,
+  onRefreshAndRecoverQueue,
+  onRemoveQueueJob,
+  onClearDoneQueueJobs,
   onRunCommand,
   onStopCommand,
   onToggleCrossProviderFailover,
@@ -141,10 +198,10 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
   onOpenChapterQa,
   onOpenKeySettings,
 }) => {
-  const [commandInput, setCommandInput] = useState(EXAMPLE_COMMANDS[0].prompt);
-  const [selectedScanMode, setSelectedScanMode] = useState<
-    'auto_loop_100' | 'audit_below_100' | undefined
-  >(EXAMPLE_COMMANDS[0].scanMode);
+  const [commandInput, setCommandInput] = useState('');
+  const [below100Filter, setBelow100Filter] = useState<
+    'all' | 'audited_or_repaired' | 'unaudited' | 'ready_95'
+  >('all');
   const [runError, setRunError] = useState<string | null>(null);
 
   const keySummary = useMemo(() => {
@@ -173,7 +230,9 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
       offlineCount: workforceRoster?.offlineCount ?? offlineSlots.length,
       usableCount: usable.length,
       activeCount: activeVerified.length,
-      totalConfigured: workforceRoster?.totalConfigured ?? keyPoolSlots.filter((s) => s.configuredOnServer).length,
+      totalConfigured:
+        workforceRoster?.totalConfigured ??
+        keyPoolSlots.filter((s) => s.configuredOnServer).length,
       enginesText: Array.from(engineSet).join(', ') || 'Gemini',
     };
   }, [keyPoolSlots, workforceRoster]);
@@ -221,25 +280,58 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
   }, [liveLogs, historyLogs]);
 
   const liveBelow100Scan = useMemo(
-    () => scanChaptersBelow100(posts, below100Scan?.roundNumber || 1),
-    [posts, below100Scan?.roundNumber]
+    () =>
+      scanChaptersBelow100(posts, below100Scan?.roundNumber || 1, {
+        repairedInSessionIds: sessionRepairedIds,
+        auditedInSessionIds: sessionAuditedIds,
+      }),
+    [posts, below100Scan?.roundNumber, sessionRepairedIds, sessionAuditedIds]
   );
+
+  const filteredBelow100Suggestions = useMemo(() => {
+    if (below100Filter === 'audited_or_repaired') {
+      return liveBelow100Scan.suggestions.filter((s) => s.processStatus !== 'unaudited');
+    }
+    if (below100Filter === 'unaudited') {
+      return liveBelow100Scan.suggestions.filter((s) => s.processStatus === 'unaudited');
+    }
+    if (below100Filter === 'ready_95') {
+      return liveBelow100Scan.suggestions.filter((s) => s.currentScore >= 95);
+    }
+    return liveBelow100Scan.suggestions;
+  }, [below100Filter, liveBelow100Scan.suggestions]);
 
   const updatedPosts = useMemo(
     () => posts.filter((p) => updatedChapterIds.includes(p.id)),
     [posts, updatedChapterIds]
   );
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = commandInput.trim();
+  const handleSendChatInternal = async (text: string) => {
+    const trimmed = text.trim();
+    if (trimmed.length < 2) return;
+    setRunError(null);
+    setCommandInput('');
+    try {
+      await onSendChat(trimmed);
+    } catch (err: unknown) {
+      setRunError(err instanceof Error ? err.message : 'Gagal menghubungi Kepala Agen AI CMS.');
+    }
+  };
+
+  const handleDirectExecuteInternal = async (
+    command: string,
+    options?: {
+      autoPilot?: boolean;
+      includeLegacyBatch?: boolean;
+      targetChapterIds?: string[];
+      scanMode?: 'auto_loop_100' | 'audit_below_100' | 'apply_suggestion';
+    }
+  ) => {
+    const trimmed = command.trim();
     if (trimmed.length < 4 || isRunning) return;
     setRunError(null);
     try {
-      await onRunCommand(
-        trimmed,
-        selectedScanMode ? { scanMode: selectedScanMode } : undefined
-      );
+      await onRunCommand(trimmed, options);
     } catch (err: unknown) {
       setRunError(err instanceof Error ? err.message : 'Gagal menjalankan Kepala Agen AI CMS.');
     }
@@ -249,17 +341,14 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
     if (retryQueue.length === 0 || isRunning) return;
     const targets = retryQueue
       .map((item) =>
-        item.bookNumber ? `Bab ${item.nomorBab.replace(/\D+/g, '')} Buku ${item.bookNumber}` : item.title
+        item.bookNumber
+          ? `Bab ${item.nomorBab.replace(/\D+/g, '')} Buku ${item.bookNumber}`
+          : item.title
       )
       .join(', ');
     const retryPrompt = `Coba ulang khusus antrean gagal berikut dan simpan ke Firebase Firestore: ${targets}`;
     setCommandInput(retryPrompt);
-    setRunError(null);
-    try {
-      await onRunCommand(retryPrompt);
-    } catch (err: unknown) {
-      setRunError(err instanceof Error ? err.message : 'Gagal menjalankan ulang Antrean Ulang.');
-    }
+    await handleDirectExecuteInternal(retryPrompt);
   };
 
   const statusMetaMap: Record<
@@ -287,15 +376,15 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Header & Smart Pool Telemetry */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className="font-display text-xl font-bold text-white flex items-center gap-2">
-              <Bot className="w-5 h-5 text-cyan-400" />
-              Kepala Agen AI CMS (Master Orchestrator)
+      {/* Header & Workforce Attendance Board */}
+      <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <h2 className="font-display text-lg sm:text-xl font-bold text-white flex items-center gap-2">
+              <Bot className="w-5 h-5 text-cyan-400 shrink-0" />
+              <span>Kepala Agen AI CMS (Asisten &amp; Master Orchestrator)</span>
             </h2>
-            <p className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
+            <p className="text-xs text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1">
               <span>
                 Smart Key Pool:{' '}
                 <strong className="text-cyan-300 tabular-nums">
@@ -303,7 +392,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
                 </strong>
               </span>
               <span aria-hidden="true">·</span>
-              <span className="text-slate-300">Auto-Retry 4x Lintas Provider + Jeda Aman 2,5d</span>
+              <span className="text-slate-300">Auto-Retry 4x Lintas Provider + Smart Skip</span>
               <span aria-hidden="true">·</span>
               <span
                 className={
@@ -313,8 +402,8 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
                 }
               >
                 {firebaseStatus.activeSource === 'firestore'
-                  ? 'Auto-Simpan ke Firebase Firestore'
-                  : 'Simpan ke Cache Lokal (Login Firebase untuk Cloud Sync)'}
+                  ? 'Sinkron Real-Time Firebase Firestore'
+                  : 'Cache Lokal'}
               </span>
             </p>
           </div>
@@ -322,7 +411,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
           <button
             type="button"
             onClick={onOpenKeySettings}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0"
           >
             Kelola Pool 28 API Key
           </button>
@@ -331,10 +420,10 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
         {/* Live Workforce Attendance Board + 4 Divisions */}
         <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
               <span className="font-bold text-slate-100 flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-cyan-400" />
-                Absensi Tim Worker API Key:
+                Absensi Worker API Key:
               </span>
               <span className="font-semibold text-emerald-400 tabular-nums">
                 Hadir (ONLINE): {keySummary.hadirCount}
@@ -353,7 +442,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
               <button
                 type="button"
                 onClick={onRefreshWorkforce}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-800 bg-slate-900 hover:bg-slate-800 text-[11px] font-medium text-slate-300 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded border border-slate-800 bg-slate-900 hover:bg-slate-800 text-[11px] font-medium text-slate-300 whitespace-nowrap shrink-0"
               >
                 <RefreshCw className="w-3 h-3 text-cyan-400" />
                 Segarkan Absensi
@@ -367,7 +456,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
                 {
                   divisionId: 'materi_seo',
                   title: 'Divisi Editor Materi & SEO',
-                  subtitle: 'Narasi Erlangga 1.500–2.200 kata & CLI',
+                  subtitle: '1.500–2.500 kata (3–5 sub-bab) & CLI',
                   assignedSlots: [],
                 },
                 {
@@ -419,7 +508,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
               </span>
             </span>
             <span className="text-[11px] text-slate-400">
-              Klik buku untuk mengisi perintah atau jalankan Mode Pabrik Konten (Auto-Pilot)
+              Ketuk buku untuk menyiapkan perintah penyusunan bab
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
@@ -433,7 +522,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
                     `Buatkan semua bab yang belum dibuat di Buku ${b.bookNumber} Fase F melewati QC 5 Gerbang (wajib skor >= 95/100, SVG & 15 soal HOTS), lalu simpan ke Firebase Firestore.`
                   )
                 }
-                className="rounded-lg border border-slate-800 bg-slate-900/80 hover:border-cyan-700 hover:bg-slate-900 px-3 py-2 text-left transition-colors disabled:opacity-50"
+                className="rounded-lg border border-slate-800 bg-slate-900/80 hover:border-cyan-700 hover:bg-slate-900 px-3 py-2 min-h-[48px] text-left transition-colors disabled:opacity-50"
               >
                 <div className="font-bold text-slate-200">Buku {b.bookNumber}</div>
                 <div className="text-[11px] text-slate-400 tabular-nums">
@@ -445,226 +534,59 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
         </div>
       </section>
 
-      {/* Command Input Form */}
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label htmlFor="orchestrator-command" className="text-sm font-bold text-white flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-cyan-400" />
-            Perintah Bahasa Alami &amp; Pabrik Konten (5-Gate Pipeline)
-          </label>
-          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 tabular-nums">
-            <span>
-              Bab aktif: <strong className="text-slate-200">{activePost.meta.nomor_bab}</strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Postingan lama terdeteksi: <strong className="text-cyan-300">{scannedLegacyCount}</strong>
-            </span>
-          </div>
-        </div>
+      {/* 1 & 2. Contextual Conversational Assistant + Automatic Intent Execution */}
+      <AgentConversationPanel
+        activePost={activePost}
+        settings={settings}
+        messages={conversationMessages}
+        inputValue={commandInput}
+        onInputChange={setCommandInput}
+        presets={PRESET_OPTIONS}
+        isChatting={isChatting}
+        isRunning={isRunning}
+        isProcessingBatch={isProcessingBatch}
+        autoPilot={autoPilot}
+        scannedLegacyCount={scannedLegacyCount}
+        totalConfiguredKeys={keySummary.totalConfigured}
+        runError={runError}
+        runSummary={runSummary}
+        retryQueue={retryQueue}
+        onSendChat={handleSendChatInternal}
+        onExecuteDirectCommand={handleDirectExecuteInternal}
+        onQuickAction={onQuickAction}
+        onClearConversation={onClearConversation}
+        onStopCommand={onStopCommand}
+        onToggleCrossProviderFailover={onToggleCrossProviderFailover}
+        onToggleAutoPilot={onToggleAutoPilot}
+        onRetryQueueRun={handleRetryQueueRun}
+      />
 
-        <textarea
-          id="orchestrator-command"
-          rows={3}
-          value={commandInput}
-          onChange={(e) => {
-            setCommandInput(e.target.value);
-            setSelectedScanMode(undefined);
-          }}
-          placeholder='Contoh: "Buatkan semua bab yang belum dibuat di Buku 3 Fase F lewat 5 Gerbang QC, lalu simpan ke Firebase"'
-          className="w-full rounded-xl bg-slate-950 border border-slate-800 focus:border-cyan-500 focus:outline-none p-3.5 text-xs sm:text-sm text-slate-100 placeholder-slate-500 leading-relaxed"
-        />
-
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-slate-400 font-medium">Preset perintah:</span>
-          {EXAMPLE_COMMANDS.map((ex) => {
-            const isActivePreset = commandInput.trim() === ex.prompt.trim();
-            return (
-              <button
-                key={ex.label}
-                type="button"
-                onClick={() => {
-                  setCommandInput(ex.prompt);
-                  setSelectedScanMode(ex.scanMode);
-                }}
-                className={`px-2.5 py-1 rounded-md border text-[11px] transition-colors whitespace-nowrap shrink-0 ${
-                  isActivePreset
-                    ? 'border-cyan-600 bg-cyan-950/60 text-cyan-200 font-semibold'
-                    : 'border-slate-800 bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-white'
-                }`}
-              >
-                {ex.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onToggleCrossProviderFailover}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                settings.allowCrossProviderFailover !== false
-                  ? 'border-emerald-800 bg-emerald-950/40 text-emerald-300'
-                  : 'border-slate-800 bg-slate-950 text-slate-400'
-              }`}
-            >
-              <ArrowRightLeft className="w-3.5 h-3.5" />
-              {settings.allowCrossProviderFailover !== false
-                ? 'Auto-Failover Lintas Provider: Aktif'
-                : 'Auto-Failover Lintas Provider: Nonaktif'}
-            </button>
-
-            {onToggleAutoPilot && (
-              <button
-                type="button"
-                onClick={onToggleAutoPilot}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  autoPilot
-                    ? 'border-cyan-700 bg-cyan-950/60 text-cyan-200'
-                    : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Zap className="w-3.5 h-3.5" />
-                {autoPilot ? 'Mode Paralel 2x: Aktif' : 'Mode Paralel 2x: Nonaktif'}
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {isRunning && onStopCommand && (
-              <button
-                type="button"
-                onClick={onStopCommand}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-rose-700/70 bg-rose-950/60 hover:bg-rose-900/60 text-xs font-bold text-rose-200 whitespace-nowrap shrink-0"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                Hentikan Eksekusi
-              </button>
-            )}
-
-            <button
-              type="button"
-              disabled={isRunning || keySummary.totalConfigured === 0}
-              onClick={() => {
-                const autoPrompt =
-                  'Mode Pabrik Konten (Auto-Pilot): kerjakan semua sisa bab Fase F (Buku 1 sampai Buku 5) melewati QC 5 Gerbang Erlangga (wajib >= 95/100) secara paralel & simpan ke Firebase Firestore.';
-                setCommandInput(autoPrompt);
-                setRunError(null);
-                void onRunCommand(autoPrompt, { autoPilot: true }).catch((err: unknown) =>
-                  setRunError(err instanceof Error ? err.message : 'Gagal menjalankan Auto-Pilot.')
-                );
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-cyan-700/70 bg-cyan-950/50 hover:bg-cyan-900/60 disabled:opacity-50 text-xs font-bold text-cyan-200 whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Zap className="w-4 h-4 text-cyan-400" />
-              Mode Pabrik Konten (Auto-Pilot)
-            </button>
-
-            {scannedLegacyCount > 0 && (
-              <button
-                type="button"
-                disabled={isRunning || keySummary.totalConfigured === 0}
-                onClick={() => {
-                  const legacyPrompt =
-                    'Modernisasi semua postingan lama Blogger yang sudah dipindai menjadi Standar Buku Pro 5 Gerbang tanpa mengubah URL asli, label lama, maupun tanggal terbit.';
-                  setCommandInput(legacyPrompt);
-                  setRunError(null);
-                  void onRunCommand(legacyPrompt, {
-                    autoPilot: true,
-                    includeLegacyBatch: true,
-                  }).catch((err: unknown) =>
-                    setRunError(err instanceof Error ? err.message : 'Gagal menjalankan modernisasi massal.')
-                  );
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-emerald-700/70 bg-emerald-950/40 hover:bg-emerald-900/50 disabled:opacity-50 text-xs font-bold text-emerald-200 whitespace-nowrap shrink-0 transition-colors"
-              >
-                <Globe className="w-3.5 h-3.5 text-emerald-400" />
-                Modernisasi {scannedLegacyCount} Postingan Lama
-              </button>
-            )}
-
-            <button
-              type="submit"
-              disabled={isRunning || commandInput.trim().length < 4 || keySummary.totalConfigured === 0}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-bold text-white whitespace-nowrap shrink-0 transition-colors"
-            >
-              {isRunning ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                  Kepala Agen Sedang Bekerja...
-                </>
-              ) : (
-                <>
-                  <Play className="w-4 h-4" />
-                  Eksekusi Perintah Multi-Agen
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {keySummary.totalConfigured === 0 && (
-          <div className="rounded-lg border border-amber-800/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>
-              Belum ada API Key aktif di Secrets server. Tambahkan minimal satu key di Settings &gt; Secrets AI Studio.
-            </span>
-          </div>
-        )}
-
-        {runError && (
-          <div className="rounded-lg border border-rose-800/60 bg-rose-950/40 px-3 py-2 text-xs text-rose-200 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>{runError}</span>
-          </div>
-        )}
-
-        {runSummary && (
-          <div className="rounded-lg border border-emerald-800/60 bg-emerald-950/40 px-3.5 py-2.5 text-xs text-emerald-200 flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>{runSummary}</span>
-          </div>
-        )}
-
-        {retryQueue.length > 0 && (
-          <div className="rounded-lg border border-amber-800/70 bg-amber-950/35 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="space-y-1">
-              <div className="font-bold text-amber-200">
-                Antrean Ulang (Retry Queue · {retryQueue.length} bab tertunda)
-              </div>
-              <div className="text-amber-300/90">
-                {retryQueue
-                  .map((r) => `Buku ${r.bookNumber || '-'} ${r.nomorBab}: ${r.title}`)
-                  .join(' | ')}
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={isRunning}
-              onClick={() => void handleRetryQueueRun()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap shrink-0"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Jalankan Ulang Antrean Gagal
-            </button>
-          </div>
-        )}
-      </form>
+      {/* 3 & 4. Persistent Background Queue (Firestore + Server Heartbeat + Stale Recovery + Cron Guide) */}
+      <AgentBackgroundQueuePanel
+        jobs={queueJobs}
+        control={queueControl}
+        below100Count={liveBelow100Scan.below100Count}
+        cronSecretConfigured={cronSecretConfigured}
+        isProcessingBatch={isProcessingBatch}
+        isSyncingQueue={isSyncingQueue}
+        onPauseQueue={onPauseQueue}
+        onResumeQueue={onResumeQueue}
+        onProcessOneBatch={onProcessOneBatch}
+        onEnqueueBelow100={onEnqueueBelow100}
+        onRefreshAndRecover={onRefreshAndRecoverQueue}
+        onRemoveJob={onRemoveQueueJob}
+        onClearDoneJobs={onClearDoneQueueJobs}
+      />
 
       {/* Kartu Saran Pekerjaan Prioritas (Skor < 100/100) */}
-      <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
+      <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-cyan-400" />
               Kartu Saran Pekerjaan Prioritas (Skor &lt; 100/100)
             </h3>
-            <p className="text-xs text-slate-400 flex flex-wrap items-center gap-2 tabular-nums">
+            <p className="text-xs text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
               <span>
                 Perlu Perbaikan:{' '}
                 <strong className={liveBelow100Scan.below100Count > 0 ? 'text-amber-300' : 'text-emerald-400'}>
@@ -680,7 +602,15 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                Belum Diaudit: <strong className="text-slate-200">{liveBelow100Scan.unauditedCount}</strong>
+                Sudah Diaudit/Diproses (&lt; 100):{' '}
+                <strong className="text-cyan-300">{liveBelow100Scan.auditedBelow100Count}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Belum Diaudit:{' '}
+                <strong className={liveBelow100Scan.unauditedCount > 0 ? 'text-amber-300' : 'text-slate-200'}>
+                  {liveBelow100Scan.unauditedCount}
+                </strong>
               </span>
               <span aria-hidden="true">·</span>
               <span>
@@ -695,15 +625,11 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
               disabled={isRunning || keyPoolSlots.filter((s) => s.configuredOnServer).length === 0}
               onClick={() => {
                 setCommandInput(AUDIT_BELOW_100_PROMPT);
-                setSelectedScanMode('audit_below_100');
-                setRunError(null);
-                void onRunCommand(AUDIT_BELOW_100_PROMPT, {
+                void handleDirectExecuteInternal(AUDIT_BELOW_100_PROMPT, {
                   scanMode: 'audit_below_100',
-                }).catch((err: unknown) =>
-                  setRunError(err instanceof Error ? err.message : 'Gagal memindai item skor < 100.')
-                );
+                });
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-100 whitespace-nowrap shrink-0 transition-colors"
             >
               <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
               Pindai &amp; Buat Saran Ulang
@@ -715,24 +641,60 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
                 disabled={isRunning || keySummary.totalConfigured === 0}
                 onClick={() => {
                   setCommandInput(AUTO_LOOP_100_PROMPT);
-                  setSelectedScanMode('auto_loop_100');
-                  setRunError(null);
-                  void onRunCommand(AUTO_LOOP_100_PROMPT, {
+                  void handleDirectExecuteInternal(AUTO_LOOP_100_PROMPT, {
                     scanMode: 'auto_loop_100',
-                  }).catch((err: unknown) =>
-                    setRunError(err instanceof Error ? err.message : 'Gagal menjalankan putaran perbaikan.')
-                  );
+                  });
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-bold text-white whitespace-nowrap shrink-0 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[38px] rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-bold text-white whitespace-nowrap shrink-0 transition-colors"
               >
                 <Wand2 className="w-3.5 h-3.5" />
-                {below100Scan || updatedChapterIds.length > 0
+                {below100Scan || sessionRepairedIds.length > 0 || updatedChapterIds.length > 0
                   ? 'Lanjutkan Putaran Berikutnya'
                   : 'Terapkan Semua Saran & Tuntaskan (< 100)'}
               </button>
             )}
           </div>
         </div>
+
+        {liveBelow100Scan.below100Count > 0 && (
+          <div
+            role="group"
+            aria-label="Filter status item skor di bawah 100"
+            className="flex flex-wrap items-center gap-2 pt-1"
+          >
+            {(
+              [
+                { id: 'all', label: 'Semua (< 100)', count: liveBelow100Scan.below100Count },
+                {
+                  id: 'audited_or_repaired',
+                  label: 'Sudah Diaudit/Diperbaiki',
+                  count: liveBelow100Scan.auditedBelow100Count,
+                },
+                { id: 'unaudited', label: 'Belum Diaudit', count: liveBelow100Scan.unauditedCount },
+                { id: 'ready_95', label: 'Siap Tuntas ≥ 95', count: liveBelow100Scan.readyToFinishCount },
+              ] as const
+            ).map((filterOption) => {
+              const active = below100Filter === filterOption.id;
+              return (
+                <button
+                  key={filterOption.id}
+                  type="button"
+                  onClick={() => setBelow100Filter(filterOption.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums transition-colors ${
+                    active
+                      ? 'border-cyan-500/80 bg-cyan-950/60 text-cyan-200'
+                      : 'border-slate-800 bg-slate-950/80 text-slate-300 hover:border-slate-700 hover:text-white'
+                  }`}
+                >
+                  <span>{filterOption.label}</span>
+                  <span className={active ? 'text-cyan-300 font-bold' : 'text-slate-400'}>
+                    ({filterOption.count})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {liveBelow100Scan.below100Count === 0 ? (
           <div className="rounded-lg border border-emerald-800/60 bg-emerald-950/35 px-4 py-3 text-xs text-emerald-200 flex items-center gap-2">
@@ -741,77 +703,116 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
               Seluruh {liveBelow100Scan.totalChapters} bab tersimpan sudah mencapai skor sempurna 100/100 pada Audit Pro Blogger &amp; 5 Gerbang Erlangga.
             </span>
           </div>
+        ) : filteredBelow100Suggestions.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/75 px-4 py-5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
+            <span>
+              Tidak ada bab yang cocok dengan filter aktif saat ini ({liveBelow100Scan.below100Count} bab tersedia di daftar keseluruhan).
+            </span>
+            <button
+              type="button"
+              onClick={() => setBelow100Filter('all')}
+              className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-cyan-300 whitespace-nowrap shrink-0"
+            >
+              Tampilkan Semua (&lt; 100)
+            </button>
+          </div>
         ) : (
           <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/75 max-h-[380px] overflow-y-auto">
-            {liveBelow100Scan.suggestions.map((s) => (
-              <div
-                key={s.chapterId}
-                className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
-              >
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-[11px] font-bold text-cyan-300 tabular-nums">
-                      #{s.priorityRank}
-                    </span>
-                    <span className="font-bold text-white truncate">
-                      {s.nomorBab} · {s.judulBab}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
-                    <span className={s.currentScore < 80 ? 'font-bold text-rose-400' : 'font-bold text-amber-300'}>
-                      Skor {s.currentScore}/100 → Target 100/100
-                    </span>
-                    <span className="text-slate-600" aria-hidden="true">·</span>
-                    <span className="text-slate-400">
-                      {s.unaudited ? 'Belum Diaudit' : `Pro ${s.proScore} · 5-Gate ${s.fiveGateScore}`}
-                    </span>
-                    <span className="text-slate-600" aria-hidden="true">·</span>
-                    <span className="font-semibold text-cyan-300">
-                      Saran: {s.recommendedDivisionLabel}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                    {s.issues.slice(0, 2).join(' · ')}
-                  </p>
-                </div>
+            {filteredBelow100Suggestions.map((s) => {
+              const statusTextClass =
+                s.processStatus === 'repaired_session_below_100'
+                  ? 'text-emerald-300'
+                  : s.processStatus === 'audited_below_100'
+                  ? 'text-cyan-300'
+                  : 'text-amber-300';
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={isRunning || keySummary.totalConfigured === 0}
-                    onClick={() => {
-                      setCommandInput(s.suggestedInstruction);
-                      setSelectedScanMode(undefined);
-                      setRunError(null);
-                      void onRunCommand(s.suggestedInstruction, {
-                        targetChapterIds: [s.chapterId],
-                        scanMode: 'apply_suggestion',
-                      }).catch((err: unknown) =>
-                        setRunError(err instanceof Error ? err.message : 'Gagal menerapkan saran perbaikan.')
-                      );
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-700/70 bg-cyan-950/50 hover:bg-cyan-900/60 disabled:opacity-50 text-[11px] font-semibold text-cyan-200 whitespace-nowrap shrink-0 transition-colors"
-                  >
-                    <Play className="w-3 h-3" />
-                    Terapkan Saran &amp; Kerjakan
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenChapterQa(s.chapterId)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[11px] font-semibold text-slate-200 whitespace-nowrap shrink-0"
-                  >
-                    Cek QA
-                  </button>
+              return (
+                <div
+                  key={s.chapterId}
+                  className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-[11px] font-bold text-cyan-300 tabular-nums">
+                        #{s.priorityRank}
+                      </span>
+                      {s.bookOrClassLabel && (
+                        <>
+                          <span className="font-semibold text-[11px] text-slate-300 whitespace-nowrap">
+                            {s.bookOrClassLabel}
+                          </span>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                        </>
+                      )}
+                      <span className="font-bold text-white truncate">
+                        {s.nomorBab} · {s.judulBab}
+                      </span>
+                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span className={`text-[11px] font-semibold whitespace-nowrap ${statusTextClass}`}>
+                        {s.statusLabel}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+                      <span className={s.currentScore < 80 ? 'font-bold text-rose-400' : 'font-bold text-amber-300'}>
+                        Skor {s.currentScore}/100 → Target 100/100
+                      </span>
+                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span className="text-slate-300">
+                        Pro {s.proScore} · 5-Gate {s.fiveGateScore}
+                      </span>
+                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span className="font-semibold text-cyan-300">
+                        Saran: {s.recommendedDivisionLabel}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      {s.issues.slice(0, 2).join(' · ')}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isRunning || keySummary.totalConfigured === 0}
+                      onClick={() => {
+                        setCommandInput(s.suggestedInstruction);
+                        void handleDirectExecuteInternal(s.suggestedInstruction, {
+                          targetChapterIds: [s.chapterId],
+                          scanMode: 'apply_suggestion',
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border border-cyan-700/70 bg-cyan-950/50 hover:bg-cyan-900/60 disabled:opacity-50 text-[11px] font-semibold text-cyan-200 whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      <Play className="w-3 h-3" />
+                      Kerjakan Sekarang
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncingQueue || isProcessingBatch}
+                      onClick={() => void onEnqueueChapter(s.chapterId, s.suggestedInstruction)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-[11px] font-semibold text-slate-200 whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3 h-3 text-cyan-400" />
+                      Antrekan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenChapterQa(s.chapterId)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[11px] font-semibold text-slate-200 whitespace-nowrap shrink-0"
+                    >
+                      Cek QA
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
 
       {/* Live Delegation Activity Log + Updated Chapters */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
+        <section className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <Database className="w-4 h-4 text-cyan-400" />
@@ -824,7 +825,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
 
           {combinedLogs.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-800 bg-slate-950/60 p-8 text-center text-xs text-slate-400">
-              Belum ada log aktivitas delegasi. Jalankan perintah di atas untuk melihat Kepala Agen memecah tugas dan memutar API key secara langsung.
+              Belum ada log aktivitas delegasi. Kirim perintah melalui dialog di atas atau proses 1 batch antrean untuk melihat Kepala Agen bekerja secara langsung.
             </div>
           ) : (
             <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/75 max-h-[520px] overflow-y-auto">
@@ -863,11 +864,11 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
           )}
         </section>
 
-        <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
+        <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
           <div className="space-y-1">
             <h3 className="text-sm font-bold text-white">Bab Diperbarui pada Sesi Ini</h3>
             <p className="text-[11px] text-slate-400">
-              Setiap bab yang diperbarui sub-agen otomatis disimpan ke Firestore (jika terhubung) dan cache lokal.
+              Setiap bab yang diperbarui sub-agen atau batch latar belakang otomatis disimpan ke Firestore dan cache lokal.
             </p>
           </div>
 
@@ -893,24 +894,24 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
                       </span>
                     </div>
                     <div className="font-bold text-white line-clamp-2">{p.meta.judul_bab}</div>
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => onOpenChapterEditor(p.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[11px] font-semibold text-slate-200"
-                    >
-                      Editor
-                      <ExternalLink className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenChapterQa(p.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-800 bg-cyan-950/40 hover:bg-cyan-900/50 text-[11px] font-semibold text-cyan-200"
-                    >
-                      Cek QA
-                    </button>
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onOpenChapterEditor(p.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[11px] font-semibold text-slate-200"
+                      >
+                        Editor
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenChapterQa(p.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] rounded border border-cyan-800 bg-cyan-950/40 hover:bg-cyan-900/50 text-[11px] font-semibold text-cyan-200"
+                      >
+                        Cek QA
+                      </button>
+                    </div>
                   </div>
-                </div>
                 );
               })}
             </div>

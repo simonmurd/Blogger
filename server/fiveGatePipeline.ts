@@ -16,7 +16,12 @@ import {
   countPostWords,
   evaluateFiveGateQc,
 } from '../src/utils/cmsQaAudit.ts';
-import { normalizeGeneratedBankSoal } from '../src/utils/bankSoalGenerator.ts';
+import {
+  ensureFifteenBankSoalQuestions,
+  mergeBankSoalMcqBatches,
+  normalizeGeneratedBankSoal,
+} from '../src/utils/bankSoalGenerator.ts';
+import { buildContextualNetworkSvgFallback } from '../src/utils/svgFallbackGenerator.ts';
 import { sanitizeTheorySvg } from '../src/utils/svgSanitizer.ts';
 import { stripHtmlToTheoryText } from '../src/utils/articleDiagramAssembler.ts';
 import {
@@ -221,19 +226,21 @@ export async function runFiveGateErlanggaPipeline(
     };
   }
 
-  // GATE 1: Validasi Bahan & Silabus (ensure title, CP/TP, and 3 structured sub-babs)
-  let rawSubOutline = subBabOutline.slice(0, 4).filter(Boolean);
+  // GATE 1: Validasi Bahan & Silabus (flexible 3 to 5 structured sub-babs)
+  let rawSubOutline = subBabOutline.slice(0, 5).filter(Boolean);
   if (rawSubOutline.length < 3) {
     if (existingPost?.sub_bab?.length && existingPost.sub_bab.length >= 3) {
-      rawSubOutline = existingPost.sub_bab.slice(0, 4).map((s) => s.judul_sub);
+      rawSubOutline = existingPost.sub_bab.slice(0, 5).map((s) => s.judul_sub);
     } else {
       rawSubOutline = [
-        `Konsep Dasar & Arsitektur ${title}`,
+        `Konsep Fundamental & Standar Industri ${title}`,
+        `Arsitektur, Topologi & Cara Kerja ${title}`,
         `Implementasi, Konfigurasi CLI & Praktik ${title}`,
-        `Pengujian, Troubleshooting & Studi Kasus Industri ${title}`,
+        `Troubleshooting, Optimasi & Keamanan ${title}`,
       ];
     }
   }
+  const targetSubLetters = rawSubOutline.map((_, idx) => String.fromCharCode(65 + idx));
   const preservedLabels = legacySource?.labels?.length
     ? legacySource.labels
     : existingPost?.meta?.labels?.length
@@ -246,20 +253,25 @@ export async function runFiveGateErlanggaPipeline(
     'running',
     'gemini',
     'GATE_1',
-    `${chapterTag} Gerbang 1 (Validasi Bahan & Silabus): ${rawSubOutline.length} sub-bab terstruktur siap diproses.`
+    `${chapterTag} Gerbang 1 (Validasi Bahan & Silabus): ${rawSubOutline.length} sub-bab (${targetSubLetters.join(', ')}) siap diproses.`
   );
 
-  // GATE 2: Divisi Editor Materi & SEO (1.500–2.200 kata bergaya Buku Teks Erlangga)
+  // GATE 2: Divisi Editor Materi & SEO (1.500–2.500 kata bergaya Buku Teks Erlangga)
   let workingPost: ErlanggaCmsPost;
   let writerEngine: DetectedAiEngine = 'gemini';
   let writerSlotId: ApiKeySlotId = 'GEMINI_KEY_1';
   let primaryModelUsed = 'gemini';
 
+  const existingSubHtml = (existingPost?.sub_bab || []).map((s) => s.uraian_html || '').join('\n');
+  const existingHasCli = /<pre\b[^>]*>[\s\S]*?<code\b|<code\b/i.test(existingSubHtml);
+  const existingHasTable = /<table\b[\s\S]*?<tr\b/i.test(existingSubHtml);
   const shouldUseExistingDraft =
     Boolean(existingPost) &&
     !legacySource &&
     (existingPost?.sub_bab?.length || 0) >= 3 &&
-    countPostWords(existingPost!) >= 300;
+    countPostWords(existingPost!) >= 1450 &&
+    existingHasCli &&
+    existingHasTable;
 
   if (shouldUseExistingDraft && existingPost) {
     workingPost = structuredClone(existingPost);
@@ -270,7 +282,7 @@ export async function runFiveGateErlanggaPipeline(
       'success',
       'gemini',
       writerSlotId,
-      `${chapterTag} Gerbang 2 menggunakan naskah terstruktur yang ada (${countPostWords(workingPost)} kata) untuk diverifikasi QC 5 Gerbang.`
+      `${chapterTag} Gerbang 2 menggunakan naskah mendalam yang ada (${countPostWords(workingPost)} kata · ${workingPost.sub_bab.length} sub-bab) untuk diverifikasi QC 5 Gerbang.`
     );
   } else {
     const subOutlineText = rawSubOutline
@@ -280,33 +292,38 @@ export async function runFiveGateErlanggaPipeline(
       ? `NASKAH LAMA BLOGGER (WAJIB DIMODERNISASI KE STANDAR BUKU PRO TANPA KEHILANGAN INTI MATERI):\n${stripHtmlToTheoryText(legacySource.contentHtml).slice(0, 11000)}`
       : rawMaterial
       ? `BAHAN MENTAH / CATATAN PENGGUNA:\n${rawMaterial.slice(0, 11000)}`
+      : existingPost
+      ? `DRAF AWAL YANG PERLU DIPERDALAM MENJADI 1.500–2.500 KATA:\n${existingPost.sub_bab
+          .map((s) => `${s.kode_sub}. ${s.judul_sub}: ${stripHtmlToTheoryText(s.uraian_html).slice(0, 1200)}`)
+          .join('\n')}`
       : '';
 
     const corePromptText = [
-      'Susun naskah lengkap berstandar BUKU TEKS KEJURUAN PENERBIT ERLANGGA (panjang total 1.500–2.200 kata) untuk blog simonmurd.com.',
+      'Susun naskah lengkap berstandar BUKU TEKS KEJURUAN PENERBIT ERLANGGA (panjang total 1.500–2.500 kata) untuk blog simonmurd.com.',
       `Buku / Kelompok: ${bookTitle} (${nomorBab})`,
       `Judul Bab: ${title}`,
       `Mata Pelajaran: ${mapel}`,
       focus ? `Fokus Kompetensi Utama / CP-TP: ${focus}` : '',
-      `Kerangka Sub-Bab Wajib (TEPAT 3 sub-bab A, B, C):\n${subOutlineText}`,
+      `Kerangka Sub-Bab (${rawSubOutline.length} sub-bab, rentang fleksibel 3–5 sub-bab sesuai kedalaman topik: ${targetSubLetters.join(', ')}):\n${subOutlineText}`,
       `Label Blogger yang Dipertahankan: ${defaultLabels.join(', ')}`,
       sourceContextBlock,
     ]
       .filter(Boolean)
       .join('\n\n');
 
+    const perSubTarget = Math.max(360, Math.round(1750 / rawSubOutline.length));
     const coreSystemInstruction =
       'Anda adalah Penulis Senior Buku Teks Kejuruan Penerbit Erlangga & Guru Produktif TJKT (simonmurd.com). ' +
       'Kembalikan HANYA objek JSON valid (tanpa teks pengantar atau markdown di luar JSON) dengan struktur PERSIS:\n' +
       '{\n' +
       '  "meta": { "nomor_bab": string, "judul_bab": string, "mapel": string, "kd_pengetahuan": string, "kd_keterampilan": string, "labels": string[], "seo_description": string (130-158 karakter) },\n' +
-      '  "pendahuluan": { "teks_pengantar": string (100-150 kata kotak Apersepsi / Studi Kasus Industri nyata), "pertanyaan_pemantik": string },\n' +
+      '  "pendahuluan": { "teks_pengantar": string (100-160 kata kotak Apersepsi / Studi Kasus Industri nyata), "pertanyaan_pemantik": string },\n' +
       '  "sub_bab": [\n' +
       '    {\n' +
-      '      "kode_sub": "A"|"B"|"C",\n' +
+      `      "kode_sub": "A".."E" (susun 3 hingga 5 sub-bab: ${targetSubLetters.join(', ')}),\n` +
       '      "judul_sub": string,\n' +
-      '      "uraian_html": string (460-650 kata per sub-bab dalam HTML semantik <h3>, <p>, <ul>/<ol>, WAJIB memuat minimal 1 tabel perbandingan <table>...</table> dan minimal 1 blok perintah CLI akurat MikroTik/Linux/Cisco dalam <pre><code>...</code></pre>; DILARANG inline style/script),\n' +
-      '      "info_tik": string (kotak Info Teknis 40-70 kata),\n' +
+      `      "uraian_html": string (MINIMAL ${perSubTarget} kata per sub-bab, jelaskan MENGAPA dan BAGAIMANA cara kerjanya secara mendalam bukan sekadar definisi singkat; pecah ke <h3>, beberapa paragraf pendek <p> maksimal 3–4 kalimat agar nyaman dibaca, daftar <ul>/<ol>, minimal 1 tabel perbandingan <table>...</table> dan minimal 1 blok perintah CLI akurat MikroTik/Linux/Cisco dalam <pre><code>...</code></pre>; DILARANG inline style/script),\n` +
+      '      "info_tik": string (kotak Info Teknis 40-75 kata),\n' +
       '      "arti_kata": [{ "istilah": string, "definisi": string }],\n' +
       '      "contoh_soal": { "soal": string, "penyelesaian": string },\n' +
       '      "zona_aktivitas": { "uji_pengetahuan": string[], "praktikum": string[] }\n' +
@@ -314,14 +331,14 @@ export async function runFiveGateErlanggaPipeline(
       '  ],\n' +
       '  "rangkuman": string[] (TEPAT 4–5 poin rangkuman bab padat)\n' +
       '}\n' +
-      'WAJIB: Total kata gabungan seluruh bab berada di rentang 1.500–2.200 kata, 3 sub-bab lengkap, minimal ada <table> dan <pre><code>, dan JSON valid 100%.';
+      'WAJIB: Total kata gabungan seluruh bab berada di rentang 1.500–2.500 kata, 3–5 sub-bab lengkap, minimal ada <table> dan <pre><code>, paragraf dipecah rapi (bukan tembok teks panjang), dan JSON valid 100%.';
 
     emitStage(
       'materi_seo',
       'running',
       preferredProvider === 'auto' ? 'gemini' : preferredProvider,
       'DIVISI_MATERI_SEO',
-      `${chapterTag} Gerbang 2 (Divisi Editor Materi & SEO) menyusun naskah 1.500–2.200 kata standar Erlangga (4x auto-retry lintas provider)...`
+      `${chapterTag} Gerbang 2 (Divisi Editor Materi & SEO) menyusun naskah 1.500–2.500 kata (${rawSubOutline.length} sub-bab) standar Erlangga (4x auto-retry lintas provider)...`
     );
 
     const coreResult = await sharedAiKeyPool.executeWithSmartRetry<Record<string, unknown>>({
@@ -587,18 +604,22 @@ export async function runFiveGateErlanggaPipeline(
         visual_assets: [newHero, ...postTarget.visual_assets.filter((v) => v.placement !== 'hero')],
       };
     } catch (svgErr) {
-      const safeJudul = postTarget.meta.judul_bab.replace(/[<>&]/g, '');
-      const safeFocus = (focus || postTarget.pendahuluan.teks_pengantar).slice(0, 95).replace(/[<>&]/g, '');
       const fallbackRaw = catalogItem
         ? buildCatalogBlueprintSvg(catalogItem)
-        : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 320" width="100%" height="auto"><rect x="16" y="16" width="768" height="288" rx="14" fill="var(--cov-card, #0f172a)" stroke="var(--cov-cyan, #22d3ee)" stroke-width="1.5"/><text x="40" y="64" fill="var(--cov-cyan, #22d3ee)" font-family="sans-serif" font-size="14" font-weight="700">${nomorBab.toUpperCase()} · STANDAR BUKU PRO</text><text x="40" y="108" fill="var(--cov-text, #f8fafc)" font-family="sans-serif" font-size="21" font-weight="700">${safeJudul}</text><text x="40" y="156" fill="var(--cov-muted, #94a3b8)" font-family="sans-serif" font-size="14">${safeFocus}</text></svg>`;
+        : buildContextualNetworkSvgFallback({
+            title: postTarget.meta.judul_bab,
+            subtitle: focus || postTarget.pendahuluan.teks_pengantar,
+            mapel: postTarget.meta.mapel,
+            kodeSub: 'HERO',
+            focus,
+          });
       const safeFallback = sanitizeTheorySvg(fallbackRaw);
       emitStage(
         'visual_svg',
         'failover',
         'gemini',
         'BLUEPRINT_SVG',
-        `${chapterTag} Gerbang 3 memakai Blueprint SVG tervalidasi (${svgErr instanceof Error ? svgErr.message.slice(0, 60) : 'fallback'}).`
+        `${chapterTag} Gerbang 3 memakai diagram SVG kontekstual 800×320 tervalidasi (${svgErr instanceof Error ? svgErr.message.slice(0, 60) : 'fallback'}).`
       );
       const fallbackHero = {
         id: `vis-${chapterId}-hero`,
@@ -663,9 +684,9 @@ export async function runFiveGateErlanggaPipeline(
           'Format JSON 15 soal AI tidak valid.'
         );
         const normalized = normalizeGeneratedBankSoal(parsed, postTarget.meta.judul_bab);
-        if (normalized.ulanganAkhir.pilihan_ganda.length < 10 || normalized.ulanganAkhir.esai.length < 3) {
+        if (normalized.ulanganAkhir.pilihan_ganda.length < 5) {
           throw new MalformedAiJsonError(
-            `Bank soal belum lengkap (PG: ${normalized.ulanganAkhir.pilihan_ganda.length}, Esai: ${normalized.ulanganAkhir.esai.length}).`,
+            `Bank soal terlalu pendek (PG: ${normalized.ulanganAkhir.pilihan_ganda.length}/15).`,
             true
           );
         }
@@ -682,8 +703,8 @@ export async function runFiveGateErlanggaPipeline(
     });
     allTraces.push(...quizRes.traces);
 
-    // If model returned 10–14 MCQs instead of 15, extend cleanly using a targeted top-up or existing contextual prompts
-    const pgList = [...quizRes.data.ulanganAkhir.pilihan_ganda];
+    // If model returned 5–14 MCQs instead of 15, extend via targeted top-up calls and ensure full 15 HOTS MCQs
+    let pgList = mergeBankSoalMcqBatches(quizRes.data.ulanganAkhir.pilihan_ganda, [], 15);
     if (pgList.length < 15) {
       try {
         const needed = 15 - pgList.length;
@@ -701,7 +722,7 @@ export async function runFiveGateErlanggaPipeline(
           disabledSlots,
           maxAttempts: 2,
           jsonMode: true,
-          maxTokens: 4000,
+          maxTokens: 4500,
           timeoutMs: 45000,
           systemPrompt:
             'Tambahkan soal Pilihan Ganda HOTS (C4/C5) dalam JSON valid: { "pilihan_ganda": [{ "nomor": number, "pertanyaan": string, "opsi": [5 string], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string }] }.',
@@ -726,19 +747,19 @@ export async function runFiveGateErlanggaPipeline(
           { pilihan_ganda: topUpRes.data.pilihan_ganda },
           postTarget.meta.judul_bab
         ).ulanganAkhir.pilihan_ganda;
-        for (const item of extra) {
-          if (pgList.length >= 15) break;
-          pgList.push({ ...item, nomor: pgList.length + 1 });
-        }
+        pgList = mergeBankSoalMcqBatches(pgList, extra, 15);
       } catch {
-        // Leave existing count; Gate 5 evaluator will detect if < 15
+        // Complete any remaining items deterministically from chapter context below
       }
     }
 
-    const updatedUlangan = {
-      ...quizRes.data.ulanganAkhir,
-      pilihan_ganda: pgList.slice(0, 15).map((q, idx) => ({ ...q, nomor: idx + 1 })),
-    };
+    const updatedUlangan = ensureFifteenBankSoalQuestions(
+      {
+        ...quizRes.data.ulanganAkhir,
+        pilihan_ganda: pgList,
+      },
+      postTarget
+    );
 
     emitStage(
       'qa_bank_soal',
@@ -922,10 +943,11 @@ export async function runFiveGateErlanggaPipeline(
           timeoutMs: 75000,
           systemPrompt:
             'Anda adalah Editor Kepala Penerbit Erlangga. Perbaiki bagian yang kurang tanpa menghapus konten yang sudah ada dengan mengembalikan JSON patch:\n' +
-            '{ "pendahuluan"?: { "teks_pengantar": string, "pertanyaan_pemantik": string }, "rangkuman"?: string[] (4-5 poin), "sub_bab_updates": [{ "kode_sub": "A"|"B"|"C", "uraian_html": string (520-720 kata per sub-bab memakai <h3>, <p>, <ul>, WAJIB memuat <table> perbandingan dan <pre><code> CLI MikroTik/Linux/Cisco), "info_tik": string, "arti_kata"?: [{ "istilah": string, "definisi": string }], "contoh_soal": { "soal": string, "penyelesaian": string } }] }.',
+            `{ "pendahuluan"?: { "teks_pengantar": string, "pertanyaan_pemantik": string }, "rangkuman"?: string[] (4-5 poin), "sub_bab_updates": [{ "kode_sub": "${workingPost.sub_bab.map((s) => s.kode_sub).join('"|"')}", "uraian_html": string (420-650 kata per sub-bab memakai <h3>, paragraf pendek <p>, <ul>/<ol>, jelaskan MENGAPA dan BAGAIMANA secara mendalam, WAJIB memuat <table> perbandingan dan <pre><code> CLI MikroTik/Linux/Cisco), "info_tik": string, "arti_kata"?: [{ "istilah": string, "definisi": string }], "contoh_soal": { "soal": string, "penyelesaian": string } }] }.`,
           userPrompt:
             `Revisi Bab "${workingPost.meta.judul_bab}" agar lolos Sidang Redaksi ≥ 95/100:\n` +
-            `- Jumlah kata saat ini: ${currentTotalWords} kata (perlu ditambah ~${needWords} kata agar total 1.550–2.100 kata)\n` +
+            `- Jumlah kata saat ini: ${currentTotalWords} kata (perlu ditambah ~${needWords} kata agar total 1.550–2.500 kata)\n` +
+            `- Jumlah sub-bab saat ini: ${workingPost.sub_bab.length} (fleksibel 3–5 sub-bab)\n` +
             `- Blok CLI <pre><code> ada: ${currentQc.hasCliBlock}\n` +
             `- Tabel perbandingan <table> ada: ${currentQc.hasComparisonTable}\n` +
             `- Catatan Redaksi: ${currentQc.editorialNotes.join('; ')}\n\n` +

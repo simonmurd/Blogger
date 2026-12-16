@@ -7,9 +7,14 @@ import {
   buildScore100ActionPlan,
   countPostWords,
   evaluateFiveGateQc,
+  hasChapterAuditEvidence,
+  resolveBookOrClassLabel,
   scanChaptersBelow100,
 } from './cmsQaAudit';
 import { INITIAL_ERLANGGA_POSTS } from '../data/erlanggaInitialPosts';
+import { normalizeLoadedCmsPost } from './appsScriptSync';
+import { buildContextualNetworkSvgFallback } from './svgFallbackGenerator';
+import { ensureFifteenBankSoalQuestions, mergeBankSoalMcqBatches } from './bankSoalGenerator';
 
 test('auditHtmlMediaTags detects low-res Blogger images, empty alt, and heavy base64 images', () => {
   const html = `
@@ -376,5 +381,219 @@ test('scanChaptersBelow100 classifies perfect 100/100 chapters separately from <
   assert.ok(unauditedSug.currentScore < 100);
 });
 
+test('supports 3-5 flexible sub-babs without penalty, resolves book/class labels, and preserves audit scores through normalizeLoadedCmsPost', () => {
+  const chunk90 = Array.from({ length: 85 }, (_, i) => `topologi${i}`).join(' ');
+  const multiParagraphs = Array.from({ length: 5 }, () => `<p>${chunk90}.</p>`).join('\n');
+  const fiveSubPost = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
+  fiveSubPost.id = 'fase-f-b3-bab-9';
+  fiveSubPost.meta.nomor_bab = 'Bab 9';
+  fiveSubPost.meta.judul_bab = 'Manajemen Firewall DMZ, NAT, dan Hardening Jaringan Sekolah';
+  fiveSubPost.meta.seo_description =
+    'Panduan konfigurasi Firewall DMZ, NAT, dan kebijakan hardening jaringan TJKT Fase F lengkap dengan contoh CLI MikroTik/Linux serta 15 soal HOTS.';
+  fiveSubPost.meta.labels = ['TJKT', 'Fase F', 'Buku 3', 'Firewall'];
+  fiveSubPost.meta.kd_pengetahuan = '3.9 Menganalisis sistem keamanan firewall dan DMZ jaringan.';
+  fiveSubPost.meta.kd_keterampilan = '4.9 Mengonfigurasi firewall filter, NAT, dan DMZ.';
+  fiveSubPost.pendahuluan = {
+    teks_pengantar:
+      'Dalam operasional jaringan sekolah dan perusahaan, server publik wajib diisolasi di zona DMZ agar serangan dari internet tidak menembus LAN internal.',
+    pertanyaan_pemantik: 'Mengapa layanan web dan DNS publik tidak boleh diletakkan di segmen LAN utama?',
+  };
+  fiveSubPost.sub_bab = ['A', 'B', 'C', 'D', 'E'].map((kode) => ({
+    kode_sub: kode,
+    judul_sub: `Sub-Bab ${kode} Konsep Kebijakan Administrasi Standar Keamanan`,
+    uraian_html: `<h3>Pembahasan ${kode}</h3>${multiParagraphs}<ul><li>Standar keamanan perimeter</li><li>Audit log berkala</li></ul><table><tr><th>Zona</th><th>Akses</th></tr><tr><td>DMZ</td><td>Terbatas HTTP/DNS</td></tr></table><pre><code>/ip firewall filter add chain=forward action=accept</code></pre>`,
+    info_tik: 'Terapkan prinsip least privilege untuk setiap aturan firewall antar-zona.',
+    arti_kata: [{ istilah: 'DMZ', definisi: 'Demilitarized Zone segmen penyangga server publik.' }],
+    contoh_soal: {
+      soal: 'Tentukan aturan firewall dasar untuk mengizinkan trafik HTTPS menuju server DMZ.',
+      penyelesaian: 'Buat rule forward dst-port=443 protocol=tcp action=accept menuju IP server DMZ.',
+    },
+    zona_aktivitas: {
+      uji_pengetahuan: ['Jelaskan perbedaan chain input dan forward pada firewall.'],
+      praktikum: ['Uji pemblokiran port yang tidak digunakan pada topologi lab.'],
+      eksperimen: [],
+    },
+  }));
+  fiveSubPost.rangkuman = [
+    'DMZ memisahkan server publik dari jaringan internal.',
+    'Chain forward mengatur trafik yang melintas melewati router.',
+    'NAT menerjemahkan alamat IP privat ke publik.',
+    'Audit log firewall mendeteksi anomali trafik secara dini.',
+  ];
+  fiveSubPost.visual_assets = [
+    {
+      id: 'vis-hero-5sub',
+      placement: 'hero',
+      target_sub_kode: 'hero',
+      type: 'SVG',
+      judul: 'Arsitektur Firewall DMZ',
+      caption: 'Diagram zona WAN, Router Firewall, DMZ Server, dan LAN Internal.',
+      svg_code: buildContextualNetworkSvgFallback({
+        title: 'Firewall & DMZ Sekolah',
+        subtitle: 'Segmen WAN, DMZ, dan LAN Internal',
+        mapel: 'Keamanan Jaringan',
+        kodeSub: 'HERO',
+      }),
+      token_cost: 0,
+    },
+    ...['A', 'B', 'C', 'D', 'E'].map((kode) => ({
+      id: `vis-inline-5sub-${kode}`,
+      placement: 'inline' as const,
+      target_sub_kode: kode,
+      type: 'SVG' as const,
+      judul: `Diagram Firewall Sub-Bab ${kode}`,
+      caption: `Visualisasi alur kebijakan keamanan Sub-Bab ${kode} pada zona DMZ.`,
+      svg_code: buildContextualNetworkSvgFallback({
+        title: `Keamanan Sub-Bab ${kode}`,
+        subtitle: 'Kebijakan Filter & DMZ',
+        mapel: 'Keamanan Jaringan',
+        kodeSub: kode,
+      }),
+      token_cost: 0,
+    })),
+  ];
+  fiveSubPost.ulangan_akhir = ensureFifteenBankSoalQuestions(
+    {
+      pilihan_ganda: mergeBankSoalMcqBatches(
+        [
+          {
+            nomor: 1,
+            pertanyaan: 'Mengapa server web publik ditempatkan pada zona DMZ terpisah dari LAN internal?',
+            opsi: [
+              'Agar jika server publik diretas, penyerang tidak langsung mengakses LAN internal',
+              'Supaya bandwidth Wi-Fi tamu menjadi dua kali lebih cepat',
+              'Karena kabel UTP tidak mendukung alamat IP publik',
+              'Agar switch Layer 2 bekerja tanpa MAC address table',
+              'Supaya DHCP server berhenti membagikan alamat IP',
+            ],
+            kunci: 'a',
+            pembahasan: 'DMZ mengisolasi layanan publik sehingga permukaan serangan ke LAN internal tetap terjaga.',
+          },
+        ],
+        [],
+        15
+      ),
+      esai: [
+        {
+          nomor: 1,
+          pertanyaan: 'Jelaskan fungsi chain input dan forward pada firewall MikroTik.',
+          kunci_jawaban: 'Input untuk trafik menuju router, forward untuk trafik melintas.',
+        },
+      ],
+      praktik: 'Rancang dan uji aturan firewall DMZ pada simulator jaringan.',
+      praktik_detail: [],
+    },
+    fiveSubPost
+  );
+
+  assert.equal(fiveSubPost.sub_bab.length, 5);
+  assert.equal(fiveSubPost.ulangan_akhir.pilihan_ganda.length, 15);
+  assert.ok(fiveSubPost.ulangan_akhir.esai.length >= 3);
+  assert.ok((fiveSubPost.ulangan_akhir.praktik_detail || []).length >= 1);
+
+  const heroSvg = fiveSubPost.visual_assets[0].svg_code || '';
+  assert.ok(heroSvg.includes('viewBox="0 0 800 320"'));
+  assert.ok(heroSvg.includes('FIREWALL') || heroSvg.includes('DMZ'));
+
+  const qc = evaluateFiveGateQc(fiveSubPost);
+  assert.equal(qc.totalScore, 100);
+  assert.equal(qc.passed, true);
+
+  const label = resolveBookOrClassLabel(fiveSubPost);
+  assert.equal(label, 'Buku 3 Fase F');
+
+  // Ensure normalizeLoadedCmsPost preserves last_audit_score & last_audit_report across Firestore/localStorage roundtrips
+  fiveSubPost.last_audit_score = 100;
+  fiveSubPost.last_audit_report = { ...buildProBloggerAuditReport(fiveSubPost), fiveGateQc: qc };
+  const reloaded = normalizeLoadedCmsPost(JSON.parse(JSON.stringify(fiveSubPost)));
+  assert.ok(reloaded);
+  assert.equal(reloaded.last_audit_score, 100);
+  assert.equal(reloaded.last_audit_report?.fiveGateQc?.totalScore, 100);
+
+  const scan = scanChaptersBelow100([reloaded], 1);
+  assert.equal(scan.perfectCount, 1);
+  assert.equal(scan.below100Count, 0);
+  assert.equal(scan.unauditedCount, 0);
+});
+
+test('hasChapterAuditEvidence and scanChaptersBelow100 distinguish Tuntas 100, Sudah Diperbaiki Sesi Ini, Sudah Diaudit (<100), and Belum Diaudit accurately', () => {
+  const baseUnaudited = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
+  baseUnaudited.id = 'post-truly-unaudited';
+  delete baseUnaudited.last_audit_score;
+  delete baseUnaudited.last_audit_report;
+  baseUnaudited.catatan_audit_ai = [];
+  assert.equal(hasChapterAuditEvidence(baseUnaudited), false);
+
+  const audited95Post = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
+  audited95Post.id = 'post-audited-95';
+  audited95Post.last_audit_score = 95;
+  audited95Post.last_audit_report = {
+    ...buildProBloggerAuditReport(audited95Post),
+    auditedAt: new Date().toISOString(),
+  };
+  assert.equal(hasChapterAuditEvidence(audited95Post), true);
+
+  const repairedSessionPost = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
+  repairedSessionPost.id = 'post-repaired-session-84';
+  repairedSessionPost.last_audit_score = 84;
+  repairedSessionPost.catatan_audit_ai = [
+    {
+      id: 'n1',
+      section: 'Visual',
+      severity: 'warning',
+      message: 'Perlu SVG inline tambahan',
+      suggested_fix: 'Tambahkan diagram SVG inline pada sub-bab terkait.',
+      resolved: false,
+    },
+  ];
+  assert.equal(hasChapterAuditEvidence(repairedSessionPost), true);
+
+  const auditedViaSessionOnly = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
+  auditedViaSessionOnly.id = 'post-audited-session-only';
+  delete auditedViaSessionOnly.last_audit_score;
+  delete auditedViaSessionOnly.last_audit_report;
+  auditedViaSessionOnly.catatan_audit_ai = [];
+
+  const scan = scanChaptersBelow100(
+    [baseUnaudited, audited95Post, repairedSessionPost, auditedViaSessionOnly],
+    3,
+    {
+      repairedInSessionIds: ['post-repaired-session-84'],
+      auditedInSessionIds: ['post-audited-session-only', 'post-repaired-session-84'],
+    }
+  );
+
+  assert.equal(scan.totalChapters, 4);
+  assert.equal(scan.below100Count, 4);
+  assert.equal(scan.perfectCount, 0);
+  assert.equal(scan.unauditedCount, 1);
+  assert.equal(scan.auditedBelow100Count, 3);
+  assert.equal(scan.repairedInSessionCount, 1);
+  assert.equal(scan.roundNumber, 3);
+
+  const unauditedSug = scan.suggestions.find((s) => s.chapterId === 'post-truly-unaudited');
+  assert.ok(unauditedSug);
+  assert.equal(unauditedSug.unaudited, true);
+  assert.equal(unauditedSug.processStatus, 'unaudited');
+  assert.equal(unauditedSug.statusLabel, 'Belum Diaudit');
+
+  const auditedSug = scan.suggestions.find((s) => s.chapterId === 'post-audited-95');
+  assert.ok(auditedSug);
+  assert.equal(auditedSug.unaudited, false);
+  assert.equal(auditedSug.processStatus, 'audited_below_100');
+  assert.equal(auditedSug.statusLabel, 'Sudah Diaudit');
+
+  const repairedSug = scan.suggestions.find((s) => s.chapterId === 'post-repaired-session-84');
+  assert.ok(repairedSug);
+  assert.equal(repairedSug.unaudited, false);
+  assert.equal(repairedSug.processStatus, 'repaired_session_below_100');
+  assert.equal(repairedSug.statusLabel, 'Sudah Diperbaiki Sesi Ini');
+
+  const sessionOnlySug = scan.suggestions.find((s) => s.chapterId === 'post-audited-session-only');
+  assert.ok(sessionOnlySug);
+  assert.equal(sessionOnlySug.unaudited, false);
+  assert.equal(sessionOnlySug.processStatus, 'audited_below_100');
+  assert.equal(sessionOnlySug.statusLabel, 'Sudah Diaudit');
+});
 
 

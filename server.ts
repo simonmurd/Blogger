@@ -12,6 +12,12 @@ import {
   callClaudeMessagesRaw,
 } from './server/aiKeyPool.ts';
 import { runMultiAgentOrchestration } from './server/agentOrchestrator.ts';
+import { runKepalaAgenConversation } from './server/agentChatRouter.ts';
+import {
+  buildBelow100QueuePayloads,
+  sharedBackgroundQueueEngine,
+} from './server/agentQueueEngine.ts';
+import { verifyOwnerOrCronRequest } from './server/ownerRouteAuth.ts';
 import { generateCompleteFaseFChapter } from './server/faseFGenerator.ts';
 import {
   runFiveGateErlanggaPipeline,
@@ -1075,6 +1081,259 @@ async function startServer() {
       if (!res.writableEnded) {
         res.end();
       }
+    }
+  });
+
+  // Contextual conversational AI + automatic intent router for Kepala Agen AI CMS
+  app.post('/api/agent/chat', async (req, res) => {
+    const authCheck = await verifyOwnerOrCronRequest(req, { allowCronSecret: false });
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const message = sanitizePromptText(body.message, 2500);
+    if (!message || message.length < 2) {
+      res.status(400).json({ error: 'Pesan untuk Kepala Agen AI CMS tidak boleh kosong.' });
+      return;
+    }
+
+    const posts = Array.isArray(body.posts) ? (body.posts as ErlanggaCmsPost[]).slice(0, 120) : [];
+    const history = Array.isArray(body.history)
+      ? (body.history as Array<{ role?: string; content?: string; intent?: string }>)
+          .slice(-12)
+          .map((m) => ({
+            role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+            content: sanitizePromptText(m.content, 1200),
+            intent: (m.intent === 'execute_command' ||
+            m.intent === 'queue_action' ||
+            m.intent === 'system_summary'
+              ? m.intent
+              : 'chat_analysis') as 'chat_analysis' | 'execute_command' | 'queue_action' | 'system_summary',
+          }))
+      : [];
+    const disabledSet = new Set(
+      Array.isArray(body.disabledKeySlots) ? body.disabledKeySlots.map(String) : []
+    );
+    const allowCrossProviderFailover = body.allowCrossProviderFailover !== false;
+    const sessionRepairedIds = Array.isArray(body.sessionRepairedIds)
+      ? body.sessionRepairedIds.map(String).slice(0, 120)
+      : [];
+    const sessionAuditedIds = Array.isArray(body.sessionAuditedIds)
+      ? body.sessionAuditedIds.map(String).slice(0, 120)
+      : [];
+
+    try {
+      const queueSnap = sharedBackgroundQueueEngine.getStateSnapshot();
+      const workforce = sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSet);
+      const response = await runKepalaAgenConversation({
+        message,
+        history,
+        posts,
+        workforce,
+        queueJobs: queueSnap.jobs,
+        queueControl: queueSnap.control,
+        disabledSlots: disabledSet,
+        allowCrossProviderFailover,
+        sessionRepairedIds,
+        sessionAuditedIds,
+      });
+      res.json(response);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal memproses dialog Kepala Agen.';
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // Persistent background queue status + stale recovery check (owner ID token OR cron secret)
+  app.get('/api/agent/queue/status', async (req, res) => {
+    const authCheck = await verifyOwnerOrCronRequest(req, { allowCronSecret: true });
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+
+    const snap = sharedBackgroundQueueEngine.getStateSnapshot();
+    res.json({
+      ok: true,
+      callerMode: authCheck.mode,
+      cronSecretConfigured: Boolean(String(process.env.AGENT_QUEUE_SECRET || '').trim()),
+      ...snap,
+    });
+  });
+
+  // Sync browser chapters, Firestore queue state, and pool settings to server background engine
+  app.post('/api/agent/queue/sync', async (req, res) => {
+    const authCheck = await verifyOwnerOrCronRequest(req, { allowCronSecret: false });
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const posts = Array.isArray(body.posts) ? (body.posts as ErlanggaCmsPost[]).slice(0, 120) : undefined;
+    const jobs = Array.isArray(body.jobs) ? (body.jobs as any[]).slice(0, 120) : undefined;
+    const control = body.control && typeof body.control === 'object' ? (body.control as any) : undefined;
+    const disabledKeySlots = Array.isArray(body.disabledKeySlots)
+      ? body.disabledKeySlots.map(String).slice(0, 40)
+      : undefined;
+    const allowCrossProviderFailover =
+      typeof body.allowCrossProviderFailover === 'boolean'
+        ? body.allowCrossProviderFailover
+        : undefined;
+
+    const snap = sharedBackgroundQueueEngine.syncFromClient({
+      posts,
+      jobs,
+      control,
+      disabledKeySlots,
+      allowCrossProviderFailover,
+    });
+    res.json({
+      ok: true,
+      cronSecretConfigured: Boolean(String(process.env.AGENT_QUEUE_SECRET || '').trim()),
+      ...snap,
+    });
+  });
+
+  // Enqueue specific jobs or all chapters scoring < 100/100 into persistent background queue
+  app.post('/api/agent/queue/enqueue', async (req, res) => {
+    const authCheck = await verifyOwnerOrCronRequest(req, { allowCronSecret: false });
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const posts = Array.isArray(body.posts) ? (body.posts as ErlanggaCmsPost[]).slice(0, 120) : [];
+    const mode = typeof body.mode === 'string' ? body.mode : 'custom';
+    const disabledKeySlots = Array.isArray(body.disabledKeySlots)
+      ? body.disabledKeySlots.map(String).slice(0, 40)
+      : undefined;
+    const allowCrossProviderFailover =
+      typeof body.allowCrossProviderFailover === 'boolean'
+        ? body.allowCrossProviderFailover
+        : undefined;
+
+    const jobInputs =
+      mode === 'below_100'
+        ? buildBelow100QueuePayloads(posts)
+        : Array.isArray(body.jobs)
+        ? (body.jobs as any[]).slice(0, 60)
+        : [];
+
+    if (jobInputs.length === 0) {
+      res.status(400).json({ error: 'Tidak ada item bab yang perlu dimasukkan ke antrean.' });
+      return;
+    }
+
+    const result = sharedBackgroundQueueEngine.enqueueJobs({
+      jobs: jobInputs,
+      posts,
+      disabledKeySlots,
+      allowCrossProviderFailover,
+    });
+    res.json({ ok: true, ...result });
+  });
+
+  // Pause, resume, remove job, clear completed, or acknowledge Firestore reconciliation
+  app.post('/api/agent/queue/control', async (req, res) => {
+    const authCheck = await verifyOwnerOrCronRequest(req, { allowCronSecret: false });
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const action = typeof body.action === 'string' ? body.action : '';
+
+    if (action === 'pause') {
+      const out = sharedBackgroundQueueEngine.setPaused(true);
+      res.json({ ok: true, ...out });
+      return;
+    }
+    if (action === 'resume') {
+      const out = sharedBackgroundQueueEngine.setPaused(false);
+      res.json({ ok: true, ...out });
+      return;
+    }
+    if (action === 'remove') {
+      const jobId = sanitizePromptText(body.jobId, 128);
+      if (!jobId) {
+        res.status(400).json({ error: 'jobId wajib diisi.' });
+        return;
+      }
+      const out = sharedBackgroundQueueEngine.removeJob(jobId);
+      res.json({ ok: true, ...out });
+      return;
+    }
+    if (action === 'clear_done') {
+      const out = sharedBackgroundQueueEngine.clearCompletedAndFailed();
+      res.json({ ok: true, ...out });
+      return;
+    }
+    if (action === 'ack_sync') {
+      const chapterIds = Array.isArray(body.chapterIds)
+        ? body.chapterIds.map(String).slice(0, 120)
+        : [];
+      sharedBackgroundQueueEngine.acknowledgeFirestoreSync(chapterIds);
+      res.json({ ok: true });
+      return;
+    }
+
+    res.status(400).json({ error: 'Aksi kontrol antrean tidak dikenali.' });
+  });
+
+  // Headless / Manual Batch Processor (works via Owner Firebase ID Token OR Bearer AGENT_QUEUE_SECRET cron)
+  app.post('/api/agent/queue/process-batch', async (req, res) => {
+    const authCheck = await verifyOwnerOrCronRequest(req, { allowCronSecret: true });
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const batchSize =
+      typeof body.batchSize === 'number' && Number.isFinite(body.batchSize)
+        ? Math.max(1, Math.min(3, Math.trunc(body.batchSize)))
+        : 1;
+    const latestPosts = Array.isArray(body.posts)
+      ? (body.posts as ErlanggaCmsPost[]).slice(0, 120)
+      : undefined;
+    const disabledKeySlots = Array.isArray(body.disabledKeySlots)
+      ? body.disabledKeySlots.map(String).slice(0, 40)
+      : undefined;
+    const allowCrossProviderFailover =
+      typeof body.allowCrossProviderFailover === 'boolean'
+        ? body.allowCrossProviderFailover
+        : undefined;
+
+    const triggerSource =
+      authCheck.mode === 'cron_secret'
+        ? authCheck.source
+        : sanitizePromptText(body.triggerSource, 80) || 'manual_ui_batch';
+
+    try {
+      const result = await sharedBackgroundQueueEngine.processNextBatch({
+        triggerSource,
+        batchSize,
+        svgSystemInstruction: SYSTEM_INSTRUCTION,
+        scopeSvgDefsIds,
+        latestPosts,
+        disabledKeySlots,
+        allowCrossProviderFailover,
+      });
+      const latestSnap = sharedBackgroundQueueEngine.getStateSnapshot();
+      res.json({
+        ok: true,
+        callerMode: authCheck.mode,
+        ...result,
+        allJobs: latestSnap.jobs,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal menjalankan batch antrean latar belakang.';
+      res.status(502).json({ error: msg });
     }
   });
 

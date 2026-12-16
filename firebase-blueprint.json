@@ -298,6 +298,253 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AgentQueueJob": {
+      "title": "AgentQueueJob",
+      "description": "Persistent background job queue item executed by Kepala Agen AI CMS with priority, retries, and heartbeat recovery.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "chapterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "catalogId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "nomorBab": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "mapel": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "taskType": {
+          "type": "string",
+          "enum": [
+            "upgrade_100",
+            "audit_below_100",
+            "fix_svg",
+            "optimize_materi_seo",
+            "bank_soal",
+            "generate_fase_f",
+            "custom_command"
+          ]
+        },
+        "instruction": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "priority": {
+          "type": "number"
+        },
+        "attempts": {
+          "type": "number"
+        },
+        "maxAttempts": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "running", "completed", "paused", "failed"]
+        },
+        "scoreBefore": {
+          "type": "number"
+        },
+        "scoreAfter": {
+          "type": "number"
+        },
+        "heartbeatAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "startedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "completedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "lastError": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "lastResultSummary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "providerUsed": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "chapterId",
+        "title",
+        "taskType",
+        "instruction",
+        "priority",
+        "attempts",
+        "maxAttempts",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AgentQueueControl": {
+      "title": "AgentQueueControl",
+      "description": "Global pause/resume state, stale-job recovery threshold, and batch execution telemetry for Kepala Agen background queue.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "isPaused": {
+          "type": "boolean"
+        },
+        "staleThresholdMinutes": {
+          "type": "number"
+        },
+        "batchSize": {
+          "type": "number"
+        },
+        "lastBatchAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "lastBatchSummary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "lastTriggerSource": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "totalCompletedCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "isPaused",
+        "staleThresholdMinutes",
+        "batchSize",
+        "totalCompletedCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AgentConversationMessage": {
+      "title": "AgentConversationMessage",
+      "description": "Persistent contextual dialog message between the CMS owner and Kepala Agen AI CMS.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "intent": {
+          "type": "string",
+          "enum": ["chat_analysis", "execute_command", "queue_action", "system_summary"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "quickActions": {
+          "type": "array"
+        },
+        "contextSummary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "providerUsed": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "sessionId",
+        "role",
+        "intent",
+        "content",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -316,6 +563,18 @@
     "/agent_logs/{logId}": {
       "schema": { "$ref": "#/entities/AgentLog" },
       "description": "Execution and delegation audit logs produced by Kepala Agen AI CMS."
+    },
+    "/agent_queues/{queueId}": {
+      "schema": { "$ref": "#/entities/AgentQueueJob" },
+      "description": "Persistent background work queue items with priority, retry counter, status, and heartbeat."
+    },
+    "/agent_queue_controls/{controlId}": {
+      "schema": { "$ref": "#/entities/AgentQueueControl" },
+      "description": "Per-owner background queue pause/resume control document and batch summary."
+    },
+    "/agent_conversations/{messageId}": {
+      "schema": { "$ref": "#/entities/AgentConversationMessage" },
+      "description": "Persistent conversational history between owner and Kepala Agen AI CMS."
     }
   }
 }

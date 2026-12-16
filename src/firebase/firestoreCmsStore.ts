@@ -16,7 +16,11 @@ import {
 } from 'firebase/firestore';
 import { firestoreDb, handleFirestoreError, OperationType } from './firebaseClient';
 import type {
+  AgentChatQuickAction,
+  AgentConversationMessage,
   AgentDelegationLog,
+  AgentQueueControlState,
+  AgentQueueJob,
   ApiKeySlotMetadata,
   CmsConnectionSettings,
   ErlanggaCmsPost,
@@ -504,3 +508,307 @@ export async function appendAgentLogToFirestore(
     handleFirestoreError(err, OperationType.CREATE, `agent_logs/${logId}`);
   }
 }
+
+export function getQueueControlDocId(uid: string): string {
+  return sanitizeFirestoreId(`queue-control-${uid}`, 'queue-control');
+}
+
+export function subscribeAgentQueueJobs(
+  uid: string,
+  onData: (jobs: AgentQueueJob[]) => void
+): Unsubscribe {
+  const q = query(collection(firestoreDb, 'agent_queues'), where('ownerUid', '==', uid), limit(120));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: AgentQueueJob[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const createdTs = d.createdAt as { toMillis?: () => number } | undefined;
+        const updatedTs = d.updatedAt as { toMillis?: () => number } | undefined;
+        items.push({
+          id: docSnap.id,
+          ownerUid: String(d.ownerUid || uid),
+          chapterId: String(d.chapterId || ''),
+          catalogId: typeof d.catalogId === 'string' ? d.catalogId : undefined,
+          title: String(d.title || 'Tugas Bab'),
+          nomorBab: typeof d.nomorBab === 'string' ? d.nomorBab : undefined,
+          mapel: typeof d.mapel === 'string' ? d.mapel : undefined,
+          taskType: (d.taskType as AgentQueueJob['taskType']) || 'upgrade_100',
+          instruction: String(d.instruction || ''),
+          priority: Number(d.priority ?? 100),
+          attempts: Number(d.attempts ?? 0),
+          maxAttempts: Number(d.maxAttempts ?? 4),
+          status: (d.status as AgentQueueJob['status']) || 'queued',
+          scoreBefore: typeof d.scoreBefore === 'number' ? d.scoreBefore : undefined,
+          scoreAfter: typeof d.scoreAfter === 'number' ? d.scoreAfter : undefined,
+          heartbeatAt: typeof d.heartbeatAt === 'string' ? d.heartbeatAt : undefined,
+          startedAt: typeof d.startedAt === 'string' ? d.startedAt : undefined,
+          completedAt: typeof d.completedAt === 'string' ? d.completedAt : undefined,
+          lastError: typeof d.lastError === 'string' ? d.lastError : undefined,
+          lastResultSummary: typeof d.lastResultSummary === 'string' ? d.lastResultSummary : undefined,
+          providerUsed: typeof d.providerUsed === 'string' ? d.providerUsed : undefined,
+          createdAtIso:
+            typeof createdTs?.toMillis === 'function'
+              ? new Date(createdTs.toMillis()).toISOString()
+              : undefined,
+          updatedAtIso:
+            typeof updatedTs?.toMillis === 'function'
+              ? new Date(updatedTs.toMillis()).toISOString()
+              : undefined,
+        });
+      });
+      items.sort((a, b) => {
+        const rank = (s: AgentQueueJob['status']) =>
+          s === 'running' ? 0 : s === 'queued' ? 1 : s === 'paused' ? 2 : s === 'failed' ? 3 : 4;
+        const diff = rank(a.status) - rank(b.status);
+        if (diff !== 0) return diff;
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        return String(a.createdAtIso || '').localeCompare(String(b.createdAtIso || ''));
+      });
+      onData(items);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'agent_queues')
+  );
+}
+
+export function subscribeAgentQueueControl(
+  uid: string,
+  onData: (control: AgentQueueControlState | null) => void
+): Unsubscribe {
+  const docId = getQueueControlDocId(uid);
+  return onSnapshot(
+    doc(firestoreDb, 'agent_queue_controls', docId),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData(null);
+        return;
+      }
+      const d = snapshot.data() as Record<string, unknown>;
+      const updatedTs = d.updatedAt as { toMillis?: () => number } | undefined;
+      onData({
+        id: snapshot.id,
+        ownerUid: String(d.ownerUid || uid),
+        isPaused: Boolean(d.isPaused),
+        staleThresholdMinutes: Number(d.staleThresholdMinutes ?? 4),
+        batchSize: Number(d.batchSize ?? 1),
+        lastBatchAt: typeof d.lastBatchAt === 'string' ? d.lastBatchAt : undefined,
+        lastBatchSummary: typeof d.lastBatchSummary === 'string' ? d.lastBatchSummary : undefined,
+        lastTriggerSource: typeof d.lastTriggerSource === 'string' ? d.lastTriggerSource : undefined,
+        totalCompletedCount: Number(d.totalCompletedCount ?? 0),
+        updatedAtIso:
+          typeof updatedTs?.toMillis === 'function'
+            ? new Date(updatedTs.toMillis()).toISOString()
+            : undefined,
+      });
+    },
+    (err) => handleFirestoreError(err, OperationType.GET, `agent_queue_controls/${docId}`)
+  );
+}
+
+export function subscribeAgentConversations(
+  uid: string,
+  onData: (messages: AgentConversationMessage[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(firestoreDb, 'agent_conversations'),
+    where('ownerUid', '==', uid),
+    limit(80)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: Array<AgentConversationMessage & { _sortMs: number }> = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const createdTs = d.createdAt as { toMillis?: () => number } | undefined;
+        const sortMs =
+          typeof createdTs?.toMillis === 'function' ? createdTs.toMillis() : Date.now();
+        items.push({
+          id: docSnap.id,
+          ownerUid: String(d.ownerUid || uid),
+          sessionId: String(d.sessionId || 'default'),
+          role: d.role === 'user' ? 'user' : 'assistant',
+          intent: (d.intent as AgentConversationMessage['intent']) || 'chat_analysis',
+          content: String(d.content || ''),
+          quickActions: Array.isArray(d.quickActions)
+            ? (d.quickActions as AgentChatQuickAction[]).slice(0, 6)
+            : undefined,
+          contextSummary: typeof d.contextSummary === 'string' ? d.contextSummary : undefined,
+          providerUsed: typeof d.providerUsed === 'string' ? d.providerUsed : undefined,
+          createdAtIso:
+            typeof createdTs?.toMillis === 'function'
+              ? new Date(createdTs.toMillis()).toISOString()
+              : undefined,
+          _sortMs: sortMs,
+        });
+      });
+      items.sort((a, b) => a._sortMs - b._sortMs);
+      onData(items.map(({ _sortMs: _ignored, ...rest }) => rest));
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'agent_conversations')
+  );
+}
+
+export async function saveAgentQueueJobToFirestore(
+  uid: string,
+  job: AgentQueueJob
+): Promise<string> {
+  const jobId = sanitizeFirestoreId(job.id, 'qjob');
+  const ref = doc(firestoreDb, 'agent_queues', jobId);
+  try {
+    const existing = await getDoc(ref);
+    const mutableFields = stripUndefinedDeep({
+      title: String(job.title || 'Tugas Bab').slice(0, 300),
+      ...(job.nomorBab ? { nomorBab: String(job.nomorBab).slice(0, 64) } : {}),
+      ...(job.mapel ? { mapel: String(job.mapel).slice(0, 200) } : {}),
+      taskType: job.taskType || 'upgrade_100',
+      instruction: String(job.instruction || 'Perbaiki bab hingga skor 100/100').slice(0, 1500),
+      priority: Math.max(0, Math.min(10000, Number(job.priority ?? 100))),
+      attempts: Math.max(0, Math.min(20, Math.trunc(Number(job.attempts ?? 0)))),
+      maxAttempts: Math.max(1, Math.min(10, Math.trunc(Number(job.maxAttempts ?? 4)))),
+      status: job.status || 'queued',
+      ...(typeof job.scoreBefore === 'number' ? { scoreBefore: job.scoreBefore } : {}),
+      ...(typeof job.scoreAfter === 'number' ? { scoreAfter: job.scoreAfter } : {}),
+      ...(job.heartbeatAt ? { heartbeatAt: String(job.heartbeatAt).slice(0, 64) } : {}),
+      ...(job.startedAt ? { startedAt: String(job.startedAt).slice(0, 64) } : {}),
+      ...(job.completedAt ? { completedAt: String(job.completedAt).slice(0, 64) } : {}),
+      ...(job.lastError ? { lastError: String(job.lastError).slice(0, 500) } : {}),
+      ...(job.lastResultSummary
+        ? { lastResultSummary: String(job.lastResultSummary).slice(0, 1000) }
+        : {}),
+      ...(job.providerUsed ? { providerUsed: String(job.providerUsed).slice(0, 120) } : {}),
+    });
+
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        ...mutableFields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(
+        ref,
+        stripUndefinedDeep({
+          id: jobId,
+          ownerUid: uid,
+          chapterId: String(job.chapterId || 'unknown').slice(0, 128),
+          ...(job.catalogId ? { catalogId: String(job.catalogId).slice(0, 128) } : {}),
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+    return jobId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `agent_queues/${jobId}`);
+  }
+}
+
+export async function deleteAgentQueueJobFromFirestore(jobId: string): Promise<void> {
+  const safeId = sanitizeFirestoreId(jobId, 'qjob');
+  try {
+    await deleteDoc(doc(firestoreDb, 'agent_queues', safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `agent_queues/${safeId}`);
+  }
+}
+
+export async function saveAgentQueueControlToFirestore(
+  uid: string,
+  control: Partial<AgentQueueControlState>
+): Promise<void> {
+  const docId = getQueueControlDocId(uid);
+  const ref = doc(firestoreDb, 'agent_queue_controls', docId);
+  try {
+    const existing = await getDoc(ref);
+    const mutableFields = stripUndefinedDeep({
+      isPaused: Boolean(control.isPaused),
+      staleThresholdMinutes: Math.max(
+        1,
+        Math.min(120, Math.trunc(Number(control.staleThresholdMinutes ?? 4)))
+      ),
+      batchSize: Math.max(1, Math.min(10, Math.trunc(Number(control.batchSize ?? 1)))),
+      ...(control.lastBatchAt ? { lastBatchAt: String(control.lastBatchAt).slice(0, 64) } : {}),
+      ...(control.lastBatchSummary
+        ? { lastBatchSummary: String(control.lastBatchSummary).slice(0, 1000) }
+        : {}),
+      ...(control.lastTriggerSource
+        ? { lastTriggerSource: String(control.lastTriggerSource).slice(0, 120) }
+        : {}),
+      totalCompletedCount: Math.max(
+        0,
+        Math.min(100000, Math.trunc(Number(control.totalCompletedCount ?? 0)))
+      ),
+    });
+
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        ...mutableFields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: docId,
+        ownerUid: uid,
+        ...mutableFields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `agent_queue_controls/${docId}`);
+  }
+}
+
+export async function appendAgentConversationToFirestore(
+  uid: string,
+  message: Omit<AgentConversationMessage, 'ownerUid'>
+): Promise<string> {
+  const msgId = sanitizeFirestoreId(message.id || `msg-${Date.now()}`, 'msg');
+  try {
+    await setDoc(
+      doc(firestoreDb, 'agent_conversations', msgId),
+      stripUndefinedDeep({
+        id: msgId,
+        ownerUid: uid,
+        sessionId: String(message.sessionId || 'default').slice(0, 128),
+        role: message.role === 'user' ? 'user' : 'assistant',
+        intent: message.intent || 'chat_analysis',
+        content: String(message.content || '').slice(0, 8000),
+        ...(Array.isArray(message.quickActions) && message.quickActions.length > 0
+          ? { quickActions: message.quickActions.slice(0, 6) }
+          : {}),
+        ...(message.contextSummary
+          ? { contextSummary: String(message.contextSummary).slice(0, 1000) }
+          : {}),
+        ...(message.providerUsed
+          ? { providerUsed: String(message.providerUsed).slice(0, 120) }
+          : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    return msgId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `agent_conversations/${msgId}`);
+  }
+}
+
+export async function clearAgentConversationsFromFirestore(
+  uid: string,
+  messageIds: string[]
+): Promise<void> {
+  if (messageIds.length === 0) return;
+  try {
+    const batch = writeBatch(firestoreDb);
+    for (const rawId of messageIds.slice(0, 80)) {
+      const safeId = sanitizeFirestoreId(rawId, 'msg');
+      batch.delete(doc(firestoreDb, 'agent_conversations', safeId));
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `agent_conversations (uid:${uid})`);
+  }
+}
+

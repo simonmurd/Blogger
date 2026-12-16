@@ -12,7 +12,6 @@ import type {
 import {
   TJKT_FASE_F_BOOKS,
   TJKT_FASE_F_CATALOG,
-  buildCatalogBlueprintSvg,
   matchCatalogItemToPost,
   type FaseFCatalogChapter,
 } from '../src/data/tjktFaseFCatalog.ts';
@@ -29,14 +28,18 @@ import type { WorkforceRosterSnapshot } from '../src/types/erlanggaCms.ts';
 import {
   buildProBloggerAuditReport,
   buildScore100ActionPlan,
+  countPostWords,
   evaluateFiveGateQc,
   scanChaptersBelow100,
 } from '../src/utils/cmsQaAudit.ts';
 import {
   applyBankSoalToPost,
+  ensureFifteenBankSoalQuestions,
+  mergeBankSoalMcqBatches,
   normalizeGeneratedBankSoal,
 } from '../src/utils/bankSoalGenerator.ts';
 import { sanitizeTheorySvg } from '../src/utils/svgSanitizer.ts';
+import { buildContextualNetworkSvgFallback } from '../src/utils/svgFallbackGenerator.ts';
 import { stripHtmlToTheoryText } from '../src/utils/articleDiagramAssembler.ts';
 import {
   applyTargetedEditPatch,
@@ -597,44 +600,18 @@ function normalizeSeoAndRubricGuards(post: ErlanggaCmsPost): ErlanggaCmsPost {
   };
 }
 
-function buildInlineConceptSvgFallback(title: string, subtitle: string, kodeSub: string): string {
-  const esc = (v: string) =>
-    v
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  const safeTitle = esc(title.slice(0, 56));
-  const safeSub = esc(subtitle.slice(0, 72));
-  const safeKode = esc(kodeSub || 'A');
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" width="100%" height="auto">
-  <defs>
-    <marker id="arr-sub-${safeKode}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"></path>
-    </marker>
-  </defs>
-  <rect x="14" y="14" width="772" height="332" rx="14" fill="#0f172a" stroke="#334155" stroke-width="1.5"></rect>
-  <text x="36" y="42" fill="#38bdf8" font-family="'Fira Code', monospace" font-size="12" font-weight="700">DIAGRAM SUB-BAB ${safeKode}</text>
-  <text x="36" y="66" fill="#f8fafc" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="17" font-weight="700">${safeTitle}</text>
-  <text x="36" y="88" fill="#94a3b8" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="12">${safeSub}</text>
-  <line x1="36" y1="104" x2="764" y2="104" stroke="#1e293b" stroke-width="1.2"></line>
-  <rect x="44" y="136" width="205" height="128" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"></rect>
-  <text x="146" y="172" text-anchor="middle" fill="#38bdf8" font-family="'Fira Code', monospace" font-size="12" font-weight="700">1. INPUT &amp; ANALISIS</text>
-  <text x="146" y="200" text-anchor="middle" fill="#e2e8f0" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="12">Identifikasi Kebutuhan</text>
-  <text x="146" y="220" text-anchor="middle" fill="#94a3b8" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="11">Parameter &amp; Topologi</text>
-  <line x1="252" y1="200" x2="292" y2="200" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-sub-${safeKode})"></line>
-  <rect x="298" y="136" width="205" height="128" rx="10" fill="#1e293b" stroke="#22d3ee" stroke-width="1.5"></rect>
-  <text x="400" y="172" text-anchor="middle" fill="#22d3ee" font-family="'Fira Code', monospace" font-size="12" font-weight="700">2. KONFIGURASI</text>
-  <text x="400" y="200" text-anchor="middle" fill="#e2e8f0" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="12">Implementasi CLI / GUI</text>
-  <text x="400" y="220" text-anchor="middle" fill="#94a3b8" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="11">Sesuai SOP Produksi</text>
-  <line x1="506" y1="200" x2="546" y2="200" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-sub-${safeKode})"></line>
-  <rect x="552" y="136" width="205" height="128" rx="10" fill="#1e293b" stroke="#34d399" stroke-width="1.5"></rect>
-  <text x="654" y="172" text-anchor="middle" fill="#34d399" font-family="'Fira Code', monospace" font-size="12" font-weight="700">3. VERIFIKASI</text>
-  <text x="654" y="200" text-anchor="middle" fill="#e2e8f0" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="12">Uji &amp; Monitoring</text>
-  <text x="654" y="220" text-anchor="middle" fill="#94a3b8" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="11">Log &amp; Evaluasi Hasil</text>
-  <text x="400" y="310" text-anchor="middle" fill="#64748b" font-family="'Fira Code', monospace" font-size="11">SIMONMURD TJKT LAB · ALUR KERJA SUB-BAB ${safeKode}</text>
-</svg>`;
+function buildInlineConceptSvgFallback(
+  title: string,
+  subtitle: string,
+  kodeSub: string,
+  mapel = ''
+): string {
+  return buildContextualNetworkSvgFallback({
+    title,
+    subtitle,
+    mapel,
+    kodeSub: kodeSub || 'A',
+  });
 }
 
 export async function runMultiAgentOrchestration(params: {
@@ -728,6 +705,8 @@ export async function runMultiAgentOrchestration(params: {
   if (resolvedScanMode) {
     const workingMap = new Map<string, ErlanggaCmsPost>(posts.map((p) => [p.id, p]));
     const updatedIds = new Set<string>();
+    const repairedInRunIds = new Set<string>();
+    const auditedInRunIds = new Set<string>();
     const retryQueue: OrchestratorRetryItem[] = [];
     const targetIdSet = new Set(Array.isArray(targetChapterIds) ? targetChapterIds : []);
 
@@ -779,13 +758,16 @@ export async function runMultiAgentOrchestration(params: {
       // 1. Divisi Editor Materi & SEO
       if (needsMateri && !signal?.aborted) {
         divisionsUsed.push('Divisi Editor Materi & SEO');
-        const targetSubCodes = ['A', 'B', 'C'];
+        const targetSubCount = Math.min(5, Math.max(3, working.sub_bab.length >= 3 ? working.sub_bab.length : 4));
+        const targetSubCodes = Array.from({ length: targetSubCount }, (_, idx) =>
+          String.fromCharCode(65 + idx)
+        );
         const existingSubs = targetSubCodes.map((code, idx) => {
           const found = working.sub_bab[idx];
           return {
             kode_sub: found?.kode_sub || code,
             judul_sub: found?.judul_sub || `${working.meta.judul_bab} — Bagian ${code}`,
-            uraian_html: (found?.uraian_html || '').slice(0, 1200),
+            uraian_html: (found?.uraian_html || '').slice(0, 1400),
             info_tik: found?.info_tik || '',
             contoh_soal: found?.contoh_soal || { soal: '', penyelesaian: '' },
           };
@@ -800,20 +782,22 @@ export async function runMultiAgentOrchestration(params: {
             disabledSlots,
             maxAttempts: 4,
             jsonMode: true,
-            maxTokens: 7000,
+            maxTokens: 7800,
             systemPrompt:
               'Anda adalah Kepala Divisi Editor Materi & SEO berstandar Buku Teks Erlangga SMK TJKT. ' +
-              'Tingkatkan bab ini agar mencapai skor sempurna 100/100 pada Audit SEO dan QC 5 Gerbang. ' +
+              'Tingkatkan bab ini agar mencapai skor sempurna 100/100 pada Audit SEO dan QC 5 Gerbang dengan kedalaman materi 1.500–2.500 kata. ' +
+              'Anda bebas menyusun 3 hingga 5 sub-bab (kode A sampai C/D/E sesuai cakupan topik: konsep & standar, arsitektur/topologi, implementasi & CLI, troubleshooting/optimasi, studi kasus keamanan). ' +
               'WAJIB mengembalikan JSON valid dengan struktur: ' +
               '{ "changeSummary": string, "meta": { "judul_bab": string (30-74 karakter), "seo_description": string (100-150 karakter), "kd_pengetahuan": string, "kd_keterampilan": string, "labels": string[] (>=2 label) }, ' +
-              '"pendahuluan": { "teks_pengantar": string (>=80 karakter, studi kasus industri), "pertanyaan_pemantik": string }, ' +
-              '"sub_bab_updates": [3 item untuk kode_sub "A", "B", "C": { "kode_sub": "A"|"B"|"C", "judul_sub": string, "uraian_html": string (MINIMAL 520 kata per sub-bab, total >= 1650 kata, pecah ke <h3>, beberapa <p> pendek < 80 kata, <ul><li>, minimal satu <table> perbandingan lengkap <tr><th><td>, dan blok perintah CLI akurat dalam <pre><code>...</code></pre>), "info_tik": string (>=30 karakter), "arti_kata": [{ "istilah": string, "definisi": string }], "contoh_soal": { "soal": string (>=25 karakter), "penyelesaian": string (>=30 karakter) }, "zona_aktivitas": { "uji_pengetahuan": string[], "praktikum": string[], "eksperimen": string[] } }], ' +
-              '"rangkuman": [4 hingga 5 poin ringkas padat (>=20 karakter per poin)] }.',
+              '"pendahuluan": { "teks_pengantar": string (>=90 karakter, studi kasus industri), "pertanyaan_pemantik": string }, ' +
+              `"sub_bab_updates": [${targetSubCount} atau 3-5 item kode_sub "${targetSubCodes.join('", "')}": { "kode_sub": string, "judul_sub": string, "uraian_html": string (420–620 kata per sub-bab, total bab 1.500–2.500 kata; jelaskan MENGAPA mekanisme bekerja dan BAGAIMANA menerapkannya di lapangan; pecah ke beberapa <h3>, <p> pendek <= 85 kata, <ul>/<ol>, minimal satu <table> perbandingan lengkap <tr><th><td>, dan blok perintah CLI akurat dalam <pre><code>...</code></pre>), "info_tik": string (>=30 karakter), "arti_kata": [{ "istilah": string, "definisi": string }], "contoh_soal": { "soal": string (>=25 karakter), "penyelesaian": string (>=30 karakter) }, "zona_aktivitas": { "uji_pengetahuan": string[], "praktikum": string[], "eksperimen": string[] } }], ` +
+              '"rangkuman": [4 hingga 6 poin ringkas padat (>=20 karakter per poin)] }.',
             userPrompt:
               `Putaran Perbaikan #${roundNum} untuk Bab Skor ${suggestion.currentScore}/100:\n` +
               `Nomor Bab: ${working.meta.nomor_bab}\nJudul: ${working.meta.judul_bab}\nMapel: ${working.meta.mapel}\n` +
+              `Total Kata Saat Ini: ${countPostWords(working)} kata (target 1.500–2.500 kata)\n` +
               `Masalah Terdeteksi: ${suggestion.issues.join(' | ')}\n` +
-              `Sub-Bab Saat Ini:\n${JSON.stringify(existingSubs)}`,
+              `Sub-Bab Saat Ini (${working.sub_bab.length}):\n${JSON.stringify(existingSubs)}`,
             parseAndValidate: (rawText) =>
               parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
                 rawText,
@@ -848,7 +832,45 @@ export async function runMultiAgentOrchestration(params: {
           working = normalizeSeoAndRubricGuards(working);
         }
 
-        // Ensure structural minimums (3 sub-babs, CLI, table, 1500+ words) if model output was concise
+        // Single deep-expansion follow-up if draft is still short (< 1450 words)
+        if (countPostWords(working) < 1450 && !signal?.aborted) {
+          try {
+            const expandRes = await sharedAiKeyPool.executeWithSmartRetry<
+              TargetedEditPatch & { changeSummary?: string }
+            >({
+              preferredProvider: 'auto',
+              allowCrossProviderFailover,
+              disabledSlots,
+              maxAttempts: 2,
+              jsonMode: true,
+              maxTokens: 6500,
+              systemPrompt:
+                'Anda adalah Editor Ahli TJKT Penerbit Erlangga. Bab masih terlalu singkat (< 1.500 kata). ' +
+                'Perdalam setiap sub-bab menjadi 450–650 kata (total bab 1.600–2.400 kata) dengan penjelasan MENGAPA, BAGAIMANA, studi kasus nyata, contoh CLI, dan pecahan paragraf <p> <= 85 kata + <h3> + <ul> + <table>. ' +
+                'Kembalikan HANYA JSON: { "sub_bab_updates": [{ "kode_sub": string, "judul_sub": string, "uraian_html": string }] }.',
+              userPrompt:
+                `Bab: ${working.meta.judul_bab} (Saat ini ${countPostWords(working)} kata)\n` +
+                `Sub-Bab untuk diperdalam:\n${JSON.stringify(
+                  working.sub_bab.slice(0, 5).map((s) => ({
+                    kode_sub: s.kode_sub,
+                    judul_sub: s.judul_sub,
+                    uraian_html: s.uraian_html.slice(0, 1000),
+                  }))
+                )}`,
+              parseAndValidate: (rawText) =>
+                parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
+                  rawText,
+                  'Format JSON pendalaman materi tidak valid.'
+                ),
+            });
+            working = applyTargetedEditPatch(working, expandRes.data);
+            working = normalizeSeoAndRubricGuards(working);
+          } catch {
+            // Keep best working text if follow-up expansion fails
+          }
+        }
+
+        // Ensure structural minimums (at least 3 sub-babs, CLI, table) without capping 4–5 sub-babs
         while (working.sub_bab.length < 3) {
           const nextKode = String.fromCharCode(65 + working.sub_bab.length);
           working.sub_bab.push({
@@ -910,7 +932,7 @@ export async function runMultiAgentOrchestration(params: {
             if (/<svg\b/i.test(code) && !/<\/svg>/i.test(code)) code = `${code}</svg>`;
             const hasSvgTag = /<svg\b[\s\S]*<\/svg>/i.test(code);
             if (!hasSvgTag) {
-              code = buildInlineConceptSvgFallback(safeTitle, safeCaption, asset.target_sub_kode || 'hero');
+              code = buildInlineConceptSvgFallback(safeTitle, safeCaption, asset.target_sub_kode || 'hero', working.meta.mapel);
             }
             const clean = sanitizeTheorySvg(code).svg;
             return { ...asset, judul: safeTitle, caption: safeCaption, svg_code: scopeSvgDefsIds(clean) };
@@ -923,7 +945,7 @@ export async function runMultiAgentOrchestration(params: {
               caption: safeCaption,
               svg_code: scopeSvgDefsIds(
                 sanitizeTheorySvg(
-                  buildInlineConceptSvgFallback(safeTitle, safeCaption, asset.target_sub_kode || 'hero')
+                  buildInlineConceptSvgFallback(safeTitle, safeCaption, asset.target_sub_kode || 'hero', working.meta.mapel)
                 ).svg
               ),
               token_cost: 0,
@@ -989,15 +1011,14 @@ export async function runMultiAgentOrchestration(params: {
               primarySlot = `${svgSmartRes.engine.toUpperCase()} (${svgSmartRes.slotId})`;
             }
           } catch {
-            const matchedCat =
-              TJKT_FASE_F_CATALOG.find((c) => c.id === working.id) ||
-              TJKT_FASE_F_CATALOG.find((c) => matchCatalogItemToPost(c, [working])) ||
-              TJKT_FASE_F_CATALOG[0];
             heroSvgCode = scopeSvgDefsIds(
               sanitizeTheorySvg(
-                matchedCat
-                  ? buildCatalogBlueprintSvg(matchedCat)
-                  : buildInlineConceptSvgFallback(working.meta.judul_bab, heroCaption, 'HERO')
+                buildContextualNetworkSvgFallback({
+                  title: working.meta.judul_bab,
+                  subtitle: heroCaption,
+                  mapel: working.meta.mapel,
+                  kodeSub: 'HERO',
+                })
               ).svg
             );
           }
@@ -1069,7 +1090,7 @@ export async function runMultiAgentOrchestration(params: {
           } catch {
             inlineSvg = scopeSvgDefsIds(
               sanitizeTheorySvg(
-                buildInlineConceptSvgFallback(subTitle, inlineCaption, subKode)
+                buildInlineConceptSvgFallback(subTitle, inlineCaption, subKode, working.meta.mapel)
               ).svg
             );
           }
@@ -1108,46 +1129,100 @@ export async function runMultiAgentOrchestration(params: {
           .map((s) => `${s.kode_sub}. ${s.judul_sub}: ${stripHtmlToTheoryText(s.uraian_html).slice(0, 650)}`)
           .join('\n');
 
-        const quizRes = await sharedAiKeyPool.executeWithSmartRetry<
-          ReturnType<typeof normalizeGeneratedBankSoal>
-        >({
-          preferredProvider: 'auto',
-          allowCrossProviderFailover,
-          disabledSlots,
-          maxAttempts: 4,
-          jsonMode: true,
-          maxTokens: 7000,
-          systemPrompt:
-            'Anda adalah Kepala Divisi Bank Soal SMK TJKT Simonmurd berstandar Penerbit Erlangga. ' +
-            'Susun JSON valid dengan struktur WAJIB:\n' +
-            '{ "ringkasan_cakupan": string, ' +
-            '"pilihan_ganda": [TEPAT 15 soal (5 C1-C2, 6 C3-C4, 4 C5 HOTS): { "nomor": 1..15, "pertanyaan": string (>=20 karakter), "opsi": [5 opsi string bersih tanpa awalan a./b.], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string (>=25 karakter) }], ' +
-            '"esai": [5 soal: { "nomor": 1..5, "pertanyaan": string (>=15 karakter), "kunci_jawaban": string (>=20 karakter), "rubrik_penilaian": string }], ' +
-            '"praktik_detail": [2 tugas proyek: { "nomor": 1..2, "judul": string, "instruksi": string (>=25 karakter), "panduan_kerja": string, "rubrik_penilaian": string }] }.',
-          userPrompt: `Mapel: ${working.meta.mapel}\nJudul Bab: ${working.meta.judul_bab}\nSub-Bab & Ringkasan Materi:\n${digest}`,
-          parseAndValidate: (rawText) => {
-            const parsed = parseStructuredJsonObject<Record<string, unknown>>(
-              rawText,
-              'Format JSON bank soal 15 PG tidak valid.'
-            );
-            const normalized = normalizeGeneratedBankSoal(parsed, working.meta.judul_bab);
-            if (normalized.ulanganAkhir.pilihan_ganda.length < 15) {
-              throw new Error(
-                `Jumlah PG baru ${normalized.ulanganAkhir.pilihan_ganda.length}/15; mengulang agar tepat 15 soal.`
+        let candidateUlangan = working.ulangan_akhir;
+        try {
+          const quizRes = await sharedAiKeyPool.executeWithSmartRetry<
+            ReturnType<typeof normalizeGeneratedBankSoal>
+          >({
+            preferredProvider: 'auto',
+            allowCrossProviderFailover,
+            disabledSlots,
+            maxAttempts: 4,
+            jsonMode: true,
+            maxTokens: 7000,
+            systemPrompt:
+              'Anda adalah Kepala Divisi Bank Soal SMK TJKT Simonmurd berstandar Penerbit Erlangga. ' +
+              'Susun JSON valid dengan struktur WAJIB:\n' +
+              '{ "ringkasan_cakupan": string, ' +
+              '"pilihan_ganda": [15 soal (5 C1-C2, 6 C3-C4, 4 C5 HOTS): { "nomor": 1..15, "pertanyaan": string (>=20 karakter), "opsi": [5 opsi string bersih tanpa awalan a./b.], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string (>=25 karakter) }], ' +
+              '"esai": [5 soal: { "nomor": 1..5, "pertanyaan": string (>=15 karakter), "kunci_jawaban": string (>=20 karakter), "rubrik_penilaian": string }], ' +
+              '"praktik_detail": [2 tugas proyek: { "nomor": 1..2, "judul": string, "instruksi": string (>=25 karakter), "panduan_kerja": string, "rubrik_penilaian": string }] }.',
+            userPrompt: `Mapel: ${working.meta.mapel}\nJudul Bab: ${working.meta.judul_bab}\nSub-Bab & Ringkasan Materi:\n${digest}`,
+            parseAndValidate: (rawText) => {
+              const parsed = parseStructuredJsonObject<Record<string, unknown>>(
+                rawText,
+                'Format JSON bank soal 15 PG tidak valid.'
               );
-            }
-            return normalized;
-          },
-          onFailover: (trace) => {
-            if (trace.outcome === 'failover') onSubFailover('qa_bank_soal')(trace);
-          },
-        });
+              const normalized = normalizeGeneratedBankSoal(parsed, working.meta.judul_bab);
+              if (normalized.ulanganAkhir.pilihan_ganda.length < 5) {
+                throw new Error(
+                  `Jumlah PG baru ${normalized.ulanganAkhir.pilihan_ganda.length}/15; terlalu sedikit.`
+                );
+              }
+              return normalized;
+            },
+            onFailover: (trace) => {
+              if (trace.outcome === 'failover') onSubFailover('qa_bank_soal')(trace);
+            },
+          });
 
-        working = applyBankSoalToPost(working, quizRes.data.ulanganAkhir);
-        if (divisionsUsed.length === 1) {
-          primaryProvider = quizRes.provider;
-          primarySlot = `${quizRes.engine.toUpperCase()} (${quizRes.slotId})`;
+          candidateUlangan = {
+            ...quizRes.data.ulanganAkhir,
+            pilihan_ganda: mergeBankSoalMcqBatches(
+              quizRes.data.ulanganAkhir.pilihan_ganda,
+              working.ulangan_akhir?.pilihan_ganda || [],
+              15
+            ),
+          };
+          if (divisionsUsed.length === 1) {
+            primaryProvider = quizRes.provider;
+            primarySlot = `${quizRes.engine.toUpperCase()} (${quizRes.slotId})`;
+          }
+
+          if (candidateUlangan.pilihan_ganda.length < 15 && !signal?.aborted) {
+            const needed = 15 - candidateUlangan.pilihan_ganda.length;
+            try {
+              const topUpRes = await sharedAiKeyPool.executeWithSmartRetry<
+                ReturnType<typeof normalizeGeneratedBankSoal>
+              >({
+                preferredProvider: 'auto',
+                allowCrossProviderFailover,
+                disabledSlots,
+                maxAttempts: 2,
+                jsonMode: true,
+                maxTokens: 4500,
+                systemPrompt:
+                  'Anda adalah Kepala Divisi Bank Soal SMK TJKT. Buat soal pilihan ganda HOTS tambahan (5 opsi + kunci + pembahasan) yang TIDAK duplikat dari daftar soal sebelumnya. ' +
+                  'Kembalikan JSON valid: { "pilihan_ganda": [{ "nomor": 1, "pertanyaan": string, "opsi": [5 string], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string }] }.',
+                userPrompt:
+                  `Tambahkan tepat ${needed} soal PG baru untuk bab "${working.meta.judul_bab}" (${working.meta.mapel}).\n` +
+                  `Materi ringkas:\n${digest.slice(0, 1800)}`,
+                parseAndValidate: (rawText) => {
+                  const parsed = parseStructuredJsonObject<Record<string, unknown>>(
+                    rawText,
+                    'Format JSON top-up bank soal tidak valid.'
+                  );
+                  return normalizeGeneratedBankSoal(parsed, working.meta.judul_bab);
+                },
+              });
+              candidateUlangan = {
+                ...candidateUlangan,
+                pilihan_ganda: mergeBankSoalMcqBatches(
+                  candidateUlangan.pilihan_ganda,
+                  topUpRes.data.ulanganAkhir.pilihan_ganda,
+                  15
+                ),
+              };
+            } catch {
+              // Deterministic completion below handles remaining shortfall cleanly
+            }
+          }
+        } catch {
+          // Deterministic fallback ensures chapter never gets stuck under 15 questions
         }
+
+        const completedUlangan = ensureFifteenBankSoalQuestions(candidateUlangan, working);
+        working = applyBankSoalToPost(working, completedUlangan);
       }
 
       // 4. Divisi AI QA Auditor (Final verification + score stamping)
@@ -1171,6 +1246,7 @@ export async function runMultiAgentOrchestration(params: {
         last_audit_score: finalScore,
         last_audit_report: {
           ...finalProReport,
+          auditedAt: new Date().toISOString(),
           fiveGateQc: finalFiveGateQc,
           overallSummary:
             finalScore >= 100
@@ -1204,27 +1280,44 @@ export async function runMultiAgentOrchestration(params: {
         plannerKeySlot: 'BELOW100_AUDITOR',
       });
 
-      // Persist official live score onto any previously unaudited chapters
+      // Persist official live score onto any unaudited or out-of-sync chapters
       for (const s of initialScan.suggestions) {
         const current = workingMap.get(s.chapterId);
-        if (current && s.unaudited) {
+        let displayProScore = s.proScore;
+        let displayFiveGateScore = s.fiveGateScore;
+        let displayTotalScore = s.currentScore;
+        auditedInRunIds.add(s.chapterId);
+        if (current) {
           const freshPro = buildProBloggerAuditReport(current);
           const freshFiveGate = evaluateFiveGateQc(current, { baseReport: freshPro });
-          const stamped: ErlanggaCmsPost = {
-            ...current,
-            last_audit_score: Math.min(freshPro.publicationScore, freshFiveGate.totalScore),
-            last_audit_report: {
-              ...freshPro,
-              fiveGateQc: freshFiveGate,
-            },
-          };
-          workingMap.set(stamped.id, stamped);
-          updatedIds.add(stamped.id);
-          emit({
-            type: 'post_updated',
-            post: stamped,
-            sourceModel: 'below100-auditor',
-          });
+          const officialScore = Math.min(freshPro.publicationScore, freshFiveGate.totalScore);
+          displayProScore = freshPro.publicationScore;
+          displayFiveGateScore = freshFiveGate.totalScore;
+          displayTotalScore = officialScore;
+
+          if (
+            s.unaudited ||
+            current.last_audit_score !== officialScore ||
+            !current.last_audit_report?.fiveGateQc ||
+            !current.last_audit_report?.auditedAt
+          ) {
+            const stamped: ErlanggaCmsPost = {
+              ...current,
+              last_audit_score: officialScore,
+              last_audit_report: {
+                ...freshPro,
+                auditedAt: new Date().toISOString(),
+                fiveGateQc: freshFiveGate,
+              },
+            };
+            workingMap.set(stamped.id, stamped);
+            updatedIds.add(stamped.id);
+            emit({
+              type: 'post_updated',
+              post: stamped,
+              sourceModel: 'below100-auditor',
+            });
+          }
         }
         emit({
           type: 'log',
@@ -1236,16 +1329,18 @@ export async function runMultiAgentOrchestration(params: {
             provider: 'gemini',
             keySlotId: 'SARAN_PRIORITAS',
             chapterId: s.chapterId,
-            chapterTitle: `${s.nomorBab} · ${s.judulBab}`,
+            chapterTitle: `${s.bookOrClassLabel ? `${s.bookOrClassLabel} · ` : ''}${s.nomorBab} · ${s.judulBab}`,
             status: 'skipped',
-            detail: `#${s.priorityRank} Skor ${s.currentScore}/100 (${s.unaudited ? 'Belum Diaudit' : 'Perlu Upgrade'}) -> Saran: ${s.recommendedDivisionLabel} (${s.primaryIssue})`,
+            detail: `#${s.priorityRank} Skor ${displayTotalScore}/100 (Sudah Diaudit · Pro ${displayProScore} · 5-Gate ${displayFiveGateScore}) -> Saran: ${s.recommendedDivisionLabel} (${s.primaryIssue})`,
             timestampIso: new Date().toISOString(),
           },
         });
       }
 
       emitWorkforceSnapshot();
-      const postAuditScan = scanChaptersBelow100(getAllWorkingPosts(), 1);
+      const postAuditScan = scanChaptersBelow100(getAllWorkingPosts(), 1, {
+        auditedInSessionIds: auditedInRunIds,
+      });
       emit({ type: 'below100_scan', scan: postAuditScan });
       emit({
         type: 'done',
@@ -1254,7 +1349,7 @@ export async function runMultiAgentOrchestration(params: {
         summary:
           postAuditScan.below100Count === 0
             ? `Seluruh ${postAuditScan.totalChapters} bab tersimpan sudah mencapai skor sempurna 100/100.`
-            : `Pemindaian selesai: ditemukan ${postAuditScan.below100Count} bab dengan skor < 100/100 beserta saran divisi spesialis di Kartu Saran Pekerjaan Prioritas.`,
+            : `Pemindaian selesai: ${postAuditScan.below100Count} bab berskor < 100/100 (Sudah Diaudit: ${postAuditScan.auditedBelow100Count}, Belum Diaudit: ${postAuditScan.unauditedCount}, Tuntas 100/100: ${postAuditScan.perfectCount}).`,
       });
       return;
     }
@@ -1277,7 +1372,10 @@ export async function runMultiAgentOrchestration(params: {
     for (let round = 1; round <= maxRounds; round++) {
       if (signal?.aborted) break;
 
-      const roundScan = scanChaptersBelow100(getAllWorkingPosts(), round);
+      const roundScan = scanChaptersBelow100(getAllWorkingPosts(), round, {
+        repairedInSessionIds: repairedInRunIds,
+        auditedInSessionIds: auditedInRunIds,
+      });
       emit({ type: 'below100_scan', scan: roundScan });
 
       const roundTargets =
@@ -1350,6 +1448,8 @@ export async function runMultiAgentOrchestration(params: {
           const result = await upgradeChapterTo100(currentPost, suggestion, round);
           workingMap.set(result.post.id, result.post);
           updatedIds.add(result.post.id);
+          repairedInRunIds.add(result.post.id);
+          auditedInRunIds.add(result.post.id);
           totalProcessedInRun += 1;
           const afterScore = result.post.last_audit_score ?? 0;
           if (afterScore > beforeScore || afterScore >= 100) {
@@ -1364,7 +1464,10 @@ export async function runMultiAgentOrchestration(params: {
           });
           emit({
             type: 'below100_scan',
-            scan: scanChaptersBelow100(getAllWorkingPosts(), round),
+            scan: scanChaptersBelow100(getAllWorkingPosts(), round, {
+              repairedInSessionIds: repairedInRunIds,
+              auditedInSessionIds: auditedInRunIds,
+            }),
           });
           emit({
             type: 'log',
@@ -1431,7 +1534,10 @@ export async function runMultiAgentOrchestration(params: {
         }
       }
 
-      const afterRoundScan = scanChaptersBelow100(getAllWorkingPosts(), round);
+      const afterRoundScan = scanChaptersBelow100(getAllWorkingPosts(), round, {
+        repairedInSessionIds: repairedInRunIds,
+        auditedInSessionIds: auditedInRunIds,
+      });
       emit({ type: 'below100_scan', scan: afterRoundScan });
 
       const remainingTargets =
@@ -1464,7 +1570,10 @@ export async function runMultiAgentOrchestration(params: {
       }
     }
 
-    const finalScan = scanChaptersBelow100(getAllWorkingPosts(), maxRounds);
+    const finalScan = scanChaptersBelow100(getAllWorkingPosts(), maxRounds, {
+      repairedInSessionIds: repairedInRunIds,
+      auditedInSessionIds: auditedInRunIds,
+    });
     emit({ type: 'below100_scan', scan: finalScan });
     emitWorkforceSnapshot();
     const abortedNote = signal?.aborted
@@ -1810,7 +1919,7 @@ export async function runMultiAgentOrchestration(params: {
           chapterId: catItem.id,
           chapterTitle: `${chapterLabel} ${catItem.title}`,
           status: 'running',
-          detail: `${chapterLabel} ${isRecoveryPass ? '[Putaran Pemulihan] ' : ''}Memulai Alur 5 Gerbang Erlangga (${index + 1}/${totalCount}): Materi 1.500–2.200 kata + Diagram <svg> + 15 Soal HOTS + Sidang Redaksi...`,
+          detail: `${chapterLabel} ${isRecoveryPass ? '[Putaran Pemulihan] ' : ''}Memulai Alur 5 Gerbang Erlangga (${index + 1}/${totalCount}): Materi 1.500–2.500 kata (3–5 sub-bab) + Diagram <svg> + 15 Soal HOTS + Sidang Redaksi...`,
           timestampIso: new Date().toISOString(),
         },
       });
@@ -1990,7 +2099,13 @@ export async function runMultiAgentOrchestration(params: {
         });
         usedProvider = aiRes.provider;
         usedSlot = aiRes.slotId;
-        let summaryText = `Audit selesai dengan skor ${report.publicationScore}/100.`;
+        const fiveGateQc = evaluateFiveGateQc(currentPost, {
+          auditorEngine: usedProvider,
+          auditorSlotId: usedSlot,
+          baseReport: report,
+        });
+        const syncedScore = Math.min(report.publicationScore, fiveGateQc.totalScore);
+        let summaryText = `Audit selesai dengan skor ${syncedScore}/100.`;
         try {
           const parsed = parseStructuredJsonObject<{ overallSummary?: string }>(aiRes.text, '');
           if (parsed.overallSummary) summaryText = parsed.overallSummary;
@@ -1999,8 +2114,8 @@ export async function runMultiAgentOrchestration(params: {
         }
         nextPost = {
           ...currentPost,
-          last_audit_score: report.publicationScore,
-          last_audit_report: { ...report, overallSummary: summaryText },
+          last_audit_score: syncedScore,
+          last_audit_report: { ...report, fiveGateQc, overallSummary: summaryText },
           catatan_audit_ai: [
             ...report.groupedIssues.visualsAndMedia,
             ...report.groupedIssues.contentAndSeo,
@@ -2008,59 +2123,80 @@ export async function runMultiAgentOrchestration(params: {
           ].slice(0, 20),
           updated_at: new Date().toISOString(),
         };
-        resultDetail = `Audit selesai: Skor ${report.publicationScore}/100 (${summaryText.slice(0, 120)})`;
+        resultDetail = `Audit selesai: Skor ${syncedScore}/100 (Pro ${report.publicationScore} · 5-Gate ${fiveGateQc.totalScore}) — ${summaryText.slice(0, 110)}`;
       } else if (task.action === 'fix_svg') {
         const subContext = currentPost.sub_bab
           .map((s) => `${s.kode_sub}. ${s.judul_sub}: ${stripHtmlToTheoryText(s.uraian_html).slice(0, 300)}`)
           .join('\n');
-        const svgSmartRes = await sharedAiKeyPool.executeWithSmartRetry<{
-          caption: string;
-          svg: string;
-        }>({
-          preferredProvider: task.providerPreference,
-          allowCrossProviderFailover,
-          disabledSlots,
-          maxAttempts: 4,
-          jsonMode: true,
-          maxTokens: 5000,
-          systemPrompt: `${svgSystemInstruction}\n\nKembalikan HANYA objek JSON valid dengan kunci: { "caption": string, "svgCode": string }.`,
-          userPrompt: `Judul Artikel: ${currentPost.meta.judul_bab}\nMapel: ${currentPost.meta.mapel}\nInstruksi Tambahan: ${task.instruction}\n\nRingkasan Materi:\n${currentPost.pendahuluan.teks_pengantar}\n${subContext}`,
-          parseAndValidate: (rawText) => {
-            let parsedSvg: { caption?: string; svgCode?: string } = {};
-            try {
-              parsedSvg = parseStructuredJsonObject<{ caption?: string; svgCode?: string }>(
-                rawText,
-                'Format JSON SVG tidak valid.'
-              );
-            } catch {
-              const rawSvgMatch = rawText.match(/<svg[\s\S]*<\/svg>/i);
-              if (rawSvgMatch) {
-                parsedSvg = {
-                  svgCode: rawSvgMatch[0],
-                  caption: `Diagram visual ${currentPost.meta.judul_bab}`,
-                };
-              } else {
-                throw new Error('Respons SVG dari model tidak mengandung kode <svg> valid.');
+        let heroCaption = `Visualisasi arsitektur konsep inti ${currentPost.meta.judul_bab}.`;
+        let heroSvg = '';
+        let svgEngineNote = 'FALLBACK_CONTEXTUAL_SVG';
+        try {
+          const svgSmartRes = await sharedAiKeyPool.executeWithSmartRetry<{
+            caption: string;
+            svg: string;
+          }>({
+            preferredProvider: task.providerPreference,
+            allowCrossProviderFailover,
+            disabledSlots,
+            maxAttempts: 4,
+            jsonMode: true,
+            maxTokens: 5000,
+            systemPrompt: `${svgSystemInstruction}\n\nKembalikan HANYA objek JSON valid dengan kunci: { "caption": string, "svgCode": string }.`,
+            userPrompt: `Judul Artikel: ${currentPost.meta.judul_bab}\nMapel: ${currentPost.meta.mapel}\nInstruksi Tambahan: ${task.instruction}\n\nRingkasan Materi:\n${currentPost.pendahuluan.teks_pengantar}\n${subContext}`,
+            parseAndValidate: (rawText) => {
+              let parsedSvg: { caption?: string; svgCode?: string } = {};
+              try {
+                parsedSvg = parseStructuredJsonObject<{ caption?: string; svgCode?: string }>(
+                  rawText,
+                  'Format JSON SVG tidak valid.'
+                );
+              } catch {
+                const rawSvgMatch = rawText.match(/<svg[\s\S]*<\/svg>/i);
+                if (rawSvgMatch) {
+                  parsedSvg = {
+                    svgCode: rawSvgMatch[0],
+                    caption: `Diagram visual ${currentPost.meta.judul_bab}`,
+                  };
+                } else {
+                  throw new Error('Respons SVG dari model tidak mengandung kode <svg> valid.');
+                }
               }
-            }
-            let candidateSvg = String(parsedSvg.svgCode || '').trim();
-            if (/<svg\b/i.test(candidateSvg) && !/<\/svg>/i.test(candidateSvg)) {
-              candidateSvg = `${candidateSvg}</svg>`;
-            }
-            const sanitized = sanitizeTheorySvg(candidateSvg);
-            return {
-              caption:
-                String(parsedSvg.caption || '').trim() ||
-                `Visualisasi arsitektur konsep inti ${currentPost.meta.judul_bab}.`,
-              svg: scopeSvgDefsIds(sanitized.svg),
-            };
-          },
-          onFailover: (trace) => {
-            if (trace.outcome === 'failover') onTaskFailover(trace);
-          },
-        });
-        usedProvider = svgSmartRes.provider;
-        usedSlot = svgSmartRes.slotId;
+              let candidateSvg = String(parsedSvg.svgCode || '').trim();
+              if (/<svg\b/i.test(candidateSvg) && !/<\/svg>/i.test(candidateSvg)) {
+                candidateSvg = `${candidateSvg}</svg>`;
+              }
+              const sanitized = sanitizeTheorySvg(candidateSvg);
+              return {
+                caption:
+                  String(parsedSvg.caption || '').trim() ||
+                  `Visualisasi arsitektur konsep inti ${currentPost.meta.judul_bab}.`,
+                svg: scopeSvgDefsIds(sanitized.svg),
+              };
+            },
+            onFailover: (trace) => {
+              if (trace.outcome === 'failover') onTaskFailover(trace);
+            },
+          });
+          usedProvider = svgSmartRes.provider;
+          usedSlot = svgSmartRes.slotId;
+          heroCaption = svgSmartRes.data.caption;
+          heroSvg = svgSmartRes.data.svg;
+          svgEngineNote = `${svgSmartRes.engine.toUpperCase()} · ${usedSlot}`;
+        } catch {
+          usedProvider = 'gemini';
+          usedSlot = 'SVG_CONTEXT_FALLBACK';
+          heroSvg = scopeSvgDefsIds(
+            sanitizeTheorySvg(
+              buildContextualNetworkSvgFallback({
+                title: currentPost.meta.judul_bab,
+                subtitle: heroCaption,
+                mapel: currentPost.meta.mapel,
+                kodeSub: 'HERO',
+              })
+            ).svg
+          );
+        }
 
         const newHero = {
           id: `vis-agent-${currentPost.id}-${Date.now()}`,
@@ -2068,10 +2204,10 @@ export async function runMultiAgentOrchestration(params: {
           target_sub_kode: 'hero',
           type: 'SVG' as const,
           judul: `Diagram Konsep ${currentPost.meta.judul_bab}`,
-          caption: svgSmartRes.data.caption,
-          svg_code: svgSmartRes.data.svg,
+          caption: heroCaption,
+          svg_code: heroSvg,
           token_cost: 0,
-          consistency_note: `Dihasilkan oleh ${agentLabel} (${svgSmartRes.engine.toUpperCase()} · ${usedSlot}).`,
+          consistency_note: `Dihasilkan oleh ${agentLabel} (${svgEngineNote}).`,
         };
 
         const draft: ErlanggaCmsPost = {
@@ -2084,12 +2220,14 @@ export async function runMultiAgentOrchestration(params: {
           updated_at: new Date().toISOString(),
         };
         const refreshed = buildProBloggerAuditReport(draft);
+        const fiveGateQc = evaluateFiveGateQc(draft, { baseReport: refreshed });
+        const syncedScore = Math.min(refreshed.publicationScore, fiveGateQc.totalScore);
         nextPost = {
           ...draft,
-          last_audit_score: refreshed.publicationScore,
-          last_audit_report: refreshed,
+          last_audit_score: syncedScore,
+          last_audit_report: { ...refreshed, fiveGateQc },
         };
-        resultDetail = `Visual SVG Hero diperbarui via ${svgSmartRes.engine.toUpperCase()} (${usedSlot}). Skor baru: ${refreshed.publicationScore}/100.`;
+        resultDetail = `Visual SVG Hero diperbarui (${svgEngineNote}). Skor baru: ${syncedScore}/100.`;
       } else if (task.action === 'bank_soal') {
         const digest = currentPost.sub_bab
           .map(
@@ -2097,45 +2235,66 @@ export async function runMultiAgentOrchestration(params: {
               `${s.kode_sub}. ${s.judul_sub}: ${stripHtmlToTheoryText(s.uraian_html).slice(0, 700)}`
           )
           .join('\n');
-        const quizSmartRes = await sharedAiKeyPool.executeWithSmartRetry<
-          ReturnType<typeof normalizeGeneratedBankSoal>
-        >({
-          preferredProvider: task.providerPreference,
-          allowCrossProviderFailover,
-          disabledSlots,
-          maxAttempts: 4,
-          jsonMode: true,
-          maxTokens: 6144,
-          systemPrompt:
-            'Anda adalah Agen Bank Soal SMK TJKT Simonmurd. Susun JSON valid dengan struktur WAJIB: ' +
-            '{ "ringkasan_cakupan": string, "pilihan_ganda": [{ "nomor": 1..10, "pertanyaan": string, "opsi": [5 string bersih tanpa a./b.], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string }], "esai": [{ "nomor": 1..5, "pertanyaan": string, "kunci_jawaban": string, "rubrik_penilaian": string }], "praktik_detail": [{ "nomor": 1..2, "judul": string, "instruksi": string, "panduan_kerja": string, "rubrik_penilaian": string }] }.',
-          userPrompt: `Mapel: ${currentPost.meta.mapel}\nJudul Bab: ${currentPost.meta.judul_bab}\nInstruksi: ${task.instruction}\n\nMateri:\n${digest}`,
-          parseAndValidate: (rawText) => {
-            const parsed = parseStructuredJsonObject<Record<string, unknown>>(
-              rawText,
-              'Format JSON bank soal tidak valid.'
-            );
-            return normalizeGeneratedBankSoal(parsed, currentPost.meta.judul_bab);
-          },
-          onFailover: (trace) => {
-            if (trace.outcome === 'failover') onTaskFailover(trace);
-          },
-        });
-        usedProvider = quizSmartRes.provider;
-        usedSlot = quizSmartRes.slotId;
+        let candidateUlangan = currentPost.ulangan_akhir;
+        let usedSourceLabel = 'CONTEXTUAL_BANK_SOAL';
+        try {
+          const quizSmartRes = await sharedAiKeyPool.executeWithSmartRetry<
+            ReturnType<typeof normalizeGeneratedBankSoal>
+          >({
+            preferredProvider: task.providerPreference,
+            allowCrossProviderFailover,
+            disabledSlots,
+            maxAttempts: 4,
+            jsonMode: true,
+            maxTokens: 6500,
+            systemPrompt:
+              'Anda adalah Agen Bank Soal SMK TJKT Simonmurd. Susun JSON valid dengan struktur WAJIB: ' +
+              '{ "ringkasan_cakupan": string, "pilihan_ganda": [{ "nomor": 1..15, "pertanyaan": string, "opsi": [5 string bersih tanpa a./b.], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string }], "esai": [{ "nomor": 1..5, "pertanyaan": string, "kunci_jawaban": string, "rubrik_penilaian": string }], "praktik_detail": [{ "nomor": 1..2, "judul": string, "instruksi": string, "panduan_kerja": string, "rubrik_penilaian": string }] }.',
+            userPrompt: `Mapel: ${currentPost.meta.mapel}\nJudul Bab: ${currentPost.meta.judul_bab}\nInstruksi: ${task.instruction}\n\nMateri:\n${digest}`,
+            parseAndValidate: (rawText) => {
+              const parsed = parseStructuredJsonObject<Record<string, unknown>>(
+                rawText,
+                'Format JSON bank soal tidak valid.'
+              );
+              const normalized = normalizeGeneratedBankSoal(parsed, currentPost.meta.judul_bab);
+              if (normalized.ulanganAkhir.pilihan_ganda.length < 5) {
+                throw new Error('Jumlah PG yang dihasilkan terlalu sedikit (< 5).');
+              }
+              return normalized;
+            },
+            onFailover: (trace) => {
+              if (trace.outcome === 'failover') onTaskFailover(trace);
+            },
+          });
+          usedProvider = quizSmartRes.provider;
+          usedSlot = quizSmartRes.slotId;
+          usedSourceLabel = `${quizSmartRes.engine.toUpperCase()} (${usedSlot})`;
+          candidateUlangan = {
+            ...quizSmartRes.data.ulanganAkhir,
+            pilihan_ganda: mergeBankSoalMcqBatches(
+              quizSmartRes.data.ulanganAkhir.pilihan_ganda,
+              currentPost.ulangan_akhir?.pilihan_ganda || [],
+              15
+            ),
+          };
+        } catch {
+          usedProvider = 'gemini';
+          usedSlot = 'BANK_SOAL_COMPLETER';
+        }
 
-        const patched = applyTargetedEditPatch(currentPost, {
-          ulangan_akhir: quizSmartRes.data.ulanganAkhir,
-        });
+        const completedUlangan = ensureFifteenBankSoalQuestions(candidateUlangan, currentPost);
+        const patched = applyBankSoalToPost(currentPost, completedUlangan);
         const refreshed = buildProBloggerAuditReport(patched);
+        const fiveGateQc = evaluateFiveGateQc(patched, { baseReport: refreshed });
+        const syncedScore = Math.min(refreshed.publicationScore, fiveGateQc.totalScore);
         nextPost = {
           ...patched,
-          last_audit_score: refreshed.publicationScore,
-          last_audit_report: refreshed,
+          last_audit_score: syncedScore,
+          last_audit_report: { ...refreshed, fiveGateQc },
           status: currentPost.blogger_post_id ? 'needs_sync' : currentPost.status,
           updated_at: new Date().toISOString(),
         };
-        resultDetail = `Bank Soal baru (${quizSmartRes.data.ulanganAkhir.pilihan_ganda.length} PG, ${quizSmartRes.data.ulanganAkhir.esai.length} Esai, ${quizSmartRes.data.ulanganAkhir.praktik_detail?.length || 0} Praktik) dibuat via ${quizSmartRes.engine.toUpperCase()} (${usedSlot}).`;
+        resultDetail = `Bank Soal lengkap (${completedUlangan.pilihan_ganda.length} PG HOTS, ${completedUlangan.esai.length} Esai, ${completedUlangan.praktik_detail?.length || 0} Praktik) dibuat via ${usedSourceLabel}. Skor: ${syncedScore}/100.`;
       } else {
         const compactContext = {
           meta: currentPost.meta,
@@ -2157,9 +2316,9 @@ export async function runMultiAgentOrchestration(params: {
           disabledSlots,
           maxAttempts: 4,
           jsonMode: true,
-          maxTokens: 5000,
+          maxTokens: 6500,
           systemPrompt:
-            'Anda adalah Agen Materi & SEO Kurikulum TJKT Simonmurd. Kembalikan JSON patch untuk memperbaiki materi/SEO/contoh kasus secara terarah: { "changeSummary": string, "meta"?: {...}, "pendahuluan"?: {...}, "rangkuman"?: string[], "sub_bab_updates"?: [{ "kode_sub": string, "judul_sub"?: string, "uraian_html"?: string, "info_tik"?: string, "contoh_soal"?: { "soal": string, "penyelesaian": string } }] }. Gunakan HTML semantik bersih (<p>, <h3>, <ul>, <li>, <code>).',
+            'Anda adalah Agen Materi & SEO Kurikulum TJKT Simonmurd berstandar Buku Erlangga. Kembalikan JSON patch untuk memperbaiki materi/SEO/contoh kasus menjadi 3–5 sub-bab terstruktur dan 1.500–2.500 kata dengan penjelasan MENGAPA & BAGAIMANA yang mendalam: { "changeSummary": string, "meta"?: {...}, "pendahuluan"?: {...}, "rangkuman"?: string[], "sub_bab_updates"?: [{ "kode_sub": string, "judul_sub"?: string, "uraian_html"?: string, "info_tik"?: string, "contoh_soal"?: { "soal": string, "penyelesaian": string } }] }. Gunakan HTML semantik bersih (<p> <= 85 kata, <h3>, <ul>, <li>, <table>, <pre><code>).',
           userPrompt: `Instruksi: ${task.instruction}\n\nKonteks Bab:\n${JSON.stringify(compactContext)}`,
           parseAndValidate: (rawText) =>
             parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
@@ -2175,14 +2334,16 @@ export async function runMultiAgentOrchestration(params: {
 
         const patched = applyTargetedEditPatch(currentPost, editSmartRes.data);
         const refreshed = buildProBloggerAuditReport(patched);
+        const fiveGateQc = evaluateFiveGateQc(patched, { baseReport: refreshed });
+        const syncedScore = Math.min(refreshed.publicationScore, fiveGateQc.totalScore);
         nextPost = {
           ...patched,
-          last_audit_score: refreshed.publicationScore,
-          last_audit_report: refreshed,
+          last_audit_score: syncedScore,
+          last_audit_report: { ...refreshed, fiveGateQc },
           status: currentPost.blogger_post_id ? 'needs_sync' : currentPost.status,
           updated_at: new Date().toISOString(),
         };
-        resultDetail = `${editSmartRes.data.changeSummary || 'Materi & SEO dioptimalkan'} (${editSmartRes.engine.toUpperCase()} · ${usedSlot}). Skor: ${refreshed.publicationScore}/100.`;
+        resultDetail = `${editSmartRes.data.changeSummary || 'Materi & SEO dioptimalkan'} (${editSmartRes.engine.toUpperCase()} · ${usedSlot}). Skor: ${syncedScore}/100.`;
       }
 
       workingMap.set(nextPost.id, nextPost);

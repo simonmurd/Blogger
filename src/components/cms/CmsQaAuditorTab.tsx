@@ -10,6 +10,7 @@ import type {
 import {
   buildProBloggerAuditReport,
   buildScore100ActionPlan,
+  evaluateFiveGateQc,
   runDeterministicErlanggaAudit,
 } from '../../utils/cmsQaAudit';
 import { FiveGateQcCard } from './FiveGateQcCard';
@@ -191,16 +192,24 @@ export const CmsQaAuditorTab: React.FC<CmsQaAuditorTabProps> = ({
       } else {
         const result = await onRunAuditQa(post);
         const finalReport = result.report || buildProBloggerAuditReport(post);
-        onChangePost({
+        const fiveGateQc = evaluateFiveGateQc(post, { baseReport: finalReport });
+        const officialScore = Math.min(finalReport.publicationScore, fiveGateQc.totalScore);
+        const auditedPost: ErlanggaCmsPost = {
           ...post,
           catatan_audit_ai: result.auditNotes,
-          last_audit_score: finalReport.publicationScore,
+          last_audit_score: officialScore,
           last_audit_report: {
             ...finalReport,
+            auditedAt: new Date().toISOString(),
+            fiveGateQc,
             overallSummary: result.overallSummary,
           },
           updated_at: new Date().toISOString(),
-        });
+        };
+        await onSavePost(auditedPost);
+        setFixNotice(
+          `Audit AI selesai: Skor ${officialScore}/100 (Pro ${finalReport.publicationScore} · 5-Gate ${fiveGateQc.totalScore}) telah disimpan.`
+        );
       }
     } catch (err: unknown) {
       setAuditError(err instanceof Error ? err.message : 'Gagal menjalankan Audit AI.');

@@ -198,4 +198,37 @@ test('AiKeyPoolManager.getWorkforceRosterSnapshot computes hadir/cooldown/offlin
   );
 });
 
+test('AiKeyPoolManager smart-skips 402 no-credits, 404 missing-model, and enters cooldown after 2 consecutive parse/empty failures', () => {
+  const pool = new AiKeyPoolManager({
+    GEMINI_KEY_1: 'AIzaGeminiActiveKey1111111111',
+    OPENAI_KEY_1: 'sk-proj-NoCreditsKey111111111',
+    OPENAI_KEY_2: 'sk-proj-MissingModelKey222222',
+    OPENAI_KEY_5: 'gsk_GroqFlakyJsonKey555555555',
+  });
+
+  // 1) 402 billing / no credits triggers cooldown
+  pool.markSlotFailure('OPENAI_KEY_1', 402, 'Insufficient credit balance / no credits left');
+  // 2) 404 model does not exist marks slot invalid (offline)
+  pool.markSlotFailure('OPENAI_KEY_2', 404, 'Model does not exist or decommissioned');
+  // 3) Consecutive empty/parse failure: 1st keeps hadir, 2nd triggers cooldown; markSlotSuccess resets
+  const firstEntered = pool.markSlotParseOrEmptyFailure('OPENAI_KEY_5', 'Respons kosong dari model');
+  assert.equal(firstEntered, false);
+  const midSnap = pool.getStatusSnapshot();
+  assert.equal(midSnap.find((s) => s.slotId === 'OPENAI_KEY_5')?.attendanceStatus, 'hadir');
+
+  const secondEntered = pool.markSlotParseOrEmptyFailure('OPENAI_KEY_5', 'Format JSON terpotong');
+  assert.equal(secondEntered, true);
+
+  const snap = pool.getStatusSnapshot();
+  assert.equal(snap.find((s) => s.slotId === 'OPENAI_KEY_1')?.status, 'quota_limited');
+  assert.equal(snap.find((s) => s.slotId === 'OPENAI_KEY_1')?.attendanceStatus, 'cooldown');
+  assert.equal(snap.find((s) => s.slotId === 'OPENAI_KEY_2')?.status, 'invalid');
+  assert.equal(snap.find((s) => s.slotId === 'OPENAI_KEY_2')?.attendanceStatus, 'offline');
+  assert.equal(snap.find((s) => s.slotId === 'OPENAI_KEY_5')?.status, 'quota_limited');
+  assert.equal(snap.find((s) => s.slotId === 'OPENAI_KEY_5')?.attendanceStatus, 'cooldown');
+
+  pool.markSlotSuccess('OPENAI_KEY_5', 180, { engine: 'groq', model: 'llama-3.3-70b-versatile' });
+  const recovered = pool.getStatusSnapshot();
+  assert.equal(recovered.find((s) => s.slotId === 'OPENAI_KEY_5')?.attendanceStatus, 'hadir');
+});
 

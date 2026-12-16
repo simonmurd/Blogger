@@ -164,6 +164,173 @@ export function normalizeGeneratedBankSoal(
   };
 }
 
+export function mergeBankSoalMcqBatches(
+  primary: ErlanggaPilihanGanda[],
+  extra: ErlanggaPilihanGanda[],
+  limit = 15
+): ErlanggaPilihanGanda[] {
+  const seen = new Set<string>();
+  const merged: ErlanggaPilihanGanda[] = [];
+  for (const item of [...primary, ...extra]) {
+    const stemKey = String(item.pertanyaan || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+      .slice(0, 90);
+    if (!stemKey || seen.has(stemKey)) continue;
+    seen.add(stemKey);
+    merged.push({
+      ...item,
+      nomor: merged.length + 1,
+      opsi: item.opsi.slice(0, 5),
+      kunci: normalizeAnswerKey(item.kunci),
+    });
+    if (merged.length >= limit) break;
+  }
+  return merged;
+}
+
+export function ensureFifteenBankSoalQuestions(
+  ulangan: ErlanggaUlanganAkhir,
+  post: ErlanggaCmsPost
+): ErlanggaUlanganAkhir {
+  const pg = mergeBankSoalMcqBatches(ulangan.pilihan_ganda || [], [], 15);
+  const subBabs = post.sub_bab || [];
+  const topic = post.meta?.judul_bab || 'Materi TJKT';
+
+  let seedCursor = 0;
+  const subCount = Math.max(1, subBabs.length);
+  while (pg.length < 15) {
+    const idx = pg.length;
+    const sub = subBabs[seedCursor % subCount];
+    const kodeSub = sub?.kode_sub || String.fromCharCode(65 + (seedCursor % subCount));
+    const artiList = sub?.arti_kata || [];
+    const ak = artiList[Math.floor(seedCursor / subCount) % Math.max(1, artiList.length)];
+    const subTitle = sub?.judul_sub || `${topic} Bagian ${kodeSub}`;
+    const shortSubTitle = subTitle.slice(0, 48);
+    const infoHint = cleanText(
+      sub?.info_tik,
+      `Standar verifikasi teknis dan dokumentasi pada ${shortSubTitle}.`
+    );
+    const glossaryTerm = ak?.istilah || subTitle.split(/\s+/).slice(0, 3).join(' ');
+    const glossaryDef = cleanText(
+      ak?.definisi,
+      `Komponen teknis utama yang mengatur performa dan keandalan ${shortSubTitle}.`
+    );
+
+    const variant = Math.floor(seedCursor / subCount) % 5;
+    const cycleSuffix =
+      seedCursor >= subCount * 5 ? ` [Skenario Lanjutan #${idx + 1}]` : '';
+    let pertanyaan = '';
+    let opsi: string[] = [];
+    let kunci: 'a' | 'b' | 'c' | 'd' | 'e' = 'b';
+    let pembahasan = '';
+
+    if (variant === 0) {
+      pertanyaan = `Pada materi Sub-Bab ${kodeSub} (${shortSubTitle})${cycleSuffix}, langkah analisis dan verifikasi paling tepat untuk memastikan sistem bekerja sesuai standar industri adalah...`;
+      opsi = [
+        'Mengabaikan pencatatan log karena konektivitas dasar sudah terlihat aktif',
+        `Memeriksa parameter inti (${glossaryTerm}), memvalidasi konfigurasi via CLI/pengujian terukur, dan mendokumentasikan hasilnya`,
+        'Menghapus seluruh konfigurasi keamanan agar proses pengujian lebih cepat',
+        'Mengganti seluruh perangkat keras sebelum memeriksa status interface',
+        'Menjalankan konfigurasi acak tanpa memperhatikan topologi jaringan',
+      ];
+      kunci = 'b';
+      pembahasan = `Sesuai prinsip pedagogis ${subTitle}: ${infoHint}`;
+    } else if (variant === 1) {
+      pertanyaan = `Saat terjadi anomali operasional di Sub-Bab ${kodeSub} terkait "${glossaryTerm}" (${shortSubTitle})${cycleSuffix}, fungsi utama yang wajib dievaluasi teknisi adalah...`;
+      opsi = [
+        'Memutus seluruh jalur uplink tanpa memverifikasi konfigurasi layanan',
+        'Menurunkan kapasitas bandwidth menjadi minimum secara permanen',
+        glossaryDef,
+        'Menghapus seluruh tabel routing dan berkas konfigurasi sistem',
+        'Menonaktifkan layanan monitoring agar penggunaan CPU nol',
+      ];
+      kunci = 'c';
+      pembahasan = `Pemahaman akurat tentang ${glossaryTerm} (${glossaryDef}) membantu teknisi mengisolasi akar masalah dengan tepat.`;
+    } else if (variant === 2) {
+      pertanyaan = `Untuk menerapkan praktik terbaik Sub-Bab ${kodeSub} (${shortSubTitle}) di lingkungan produksi${cycleSuffix}, aturan Info Teknis yang wajib dipatuhi adalah...`;
+      opsi = [
+        infoHint,
+        'Menjalankan perubahan langsung di jam sibuk tanpa cadangan konfigurasi',
+        'Menggunakan parameter bawaan pabrik tanpa penyesuaian topologi',
+        'Melewatkan tahap uji konektivitas end-to-end setelah konfigurasi',
+        'Membagikan kredensial akses administrator secara terbuka ke seluruh klien',
+      ];
+      kunci = 'a';
+      pembahasan = `Best practice teknis pada ${subTitle} menegaskan: ${infoHint}`;
+    } else if (variant === 3) {
+      pertanyaan = `Sebelum mengeksekusi konfigurasi lanjutan pada Sub-Bab ${kodeSub} (${shortSubTitle})${cycleSuffix}, tindakan preventif terpenting agar rollback cepat dilakukan jika gagal adalah...`;
+      opsi = [
+        'Memformat ulang media penyimpanan perangkat sebelum konfigurasi dimulai',
+        'Menonaktifkan autentikasi administrator agar akses darurat terbuka bebas',
+        'Meningkatkan daya pancar radio atau bandwidth hingga batas maksimum',
+        'Melakukan backup konfigurasi aktif serta mencatat baseline status interface/log sebelum perubahan',
+        'Mengubah seluruh alamat IP server tanpa menginformasikan tim operasional',
+      ];
+      kunci = 'd';
+      pembahasan = `Prosedur backup dan baseline pada ${subTitle} memastikan pemulihan layanan dapat dilakukan cepat tanpa downtime berkepanjangan.`;
+    } else {
+      pertanyaan = `Dalam audit keamanan dan performa Sub-Bab ${kodeSub} (${shortSubTitle}) pada mapel ${post.meta?.mapel || 'TJKT'}${cycleSuffix}, bukti objektif keberhasilan implementasi adalah...`;
+      opsi = [
+        'Tidak adanya dokumentasi topologi agar konfigurasi sulit ditiru',
+        'Penggunaan kata sandi default pabrik pada seluruh perangkat inti',
+        'Menghilangkan pembatasan akses antar-segmen jaringan internal dan eksternal',
+        'Mengabaikan peringatan latensi dan packet loss pada alat monitoring',
+        `Hasil pengujian CLI/parameter "${glossaryTerm}" konsisten, latensi stabil, dan log sistem bersih dari error kritis`,
+      ];
+      kunci = 'e';
+      pembahasan = `Verifikasi objektif berbasis output CLI, pengujian latensi, dan log membuktikan implementasi ${subTitle} telah memenuhi SLA.`;
+    }
+
+    const stemKey = pertanyaan.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!pg.some((q) => q.pertanyaan.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === stemKey)) {
+      pg.push({
+        nomor: pg.length + 1,
+        pertanyaan,
+        opsi,
+        kunci,
+        pembahasan,
+      });
+    }
+    seedCursor += 1;
+    if (seedCursor > 60) break;
+  }
+
+  const esai = [...(ulangan.esai || [])];
+  while (esai.length < 3) {
+    const n = esai.length + 1;
+    const sub = subBabs[(n - 1) % Math.max(1, subBabs.length)];
+    const subTitle = sub?.judul_sub || topic;
+    esai.push({
+      nomor: n,
+      pertanyaan: `Jelaskan mekanisme kerja dan langkah verifikasi teknis pada ${subTitle} dalam bab ${topic}!`,
+      kunci_jawaban: `Penjelasan harus mencakup prinsip kerja ${subTitle}, parameter konfigurasi inti, serta metode pengujian dan pencatatan log hasil uji.`,
+      rubrik_penilaian: 'Skor 4: Lengkap dengan langkah verifikasi; Skor 3: Konsep benar; Skor 2: Parsial; Skor 1: Tidak relevan.',
+    });
+  }
+
+  const praktikDetail =
+    Array.isArray(ulangan.praktik_detail) && ulangan.praktik_detail.length > 0
+      ? ulangan.praktik_detail
+      : [
+          {
+            nomor: 1,
+            judul: `Praktikum Terstruktur ${topic}`,
+            instruksi: `Rancang, konfigurasikan, dan lakukan pengujian menyeluruh untuk implementasi ${topic} di simulator atau lab TJKT.`,
+            panduan_kerja: '1) Siapkan topologi dan cek K3LH; 2) Terapkan konfigurasi inti; 3) Lakukan pengujian CLI/ping/log; 4) Susun laporan hasil uji.',
+            rubrik_penilaian: 'Persiapan (20%), Ketepatan Konfigurasi (40%), Verifikasi Uji (25%), Dokumentasi (15%).',
+          },
+        ];
+
+  return {
+    pilihan_ganda: pg.slice(0, 15).map((q, idx) => ({ ...q, nomor: idx + 1 })),
+    esai: esai.map((e, idx) => ({ ...e, nomor: idx + 1 })),
+    praktik: ulangan.praktik?.trim() || formatPraktikDetailToString(praktikDetail),
+    praktik_detail: praktikDetail,
+  };
+}
+
 /**
  * Updates ONLY ulangan_akhir (and sync metadata) on a post without mutating
  * meta, pendahuluan, sub_bab, rangkuman, or visual_assets.

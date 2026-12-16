@@ -344,8 +344,15 @@ export type Below100DivisionTarget =
   | 'qa_bank_soal'
   | 'qa_auditor';
 
+export type ChapterAuditProcessStatus =
+  | 'tuntas_100'
+  | 'repaired_session_below_100'
+  | 'audited_below_100'
+  | 'unaudited';
+
 export interface Below100WorkSuggestion {
   chapterId: string;
+  bookOrClassLabel?: string;
   nomorBab: string;
   judulBab: string;
   mapel: string;
@@ -353,6 +360,8 @@ export interface Below100WorkSuggestion {
   proScore: number;
   fiveGateScore: number;
   unaudited: boolean;
+  processStatus: Exclude<ChapterAuditProcessStatus, 'tuntas_100'>;
+  statusLabel: string;
   targetScore: 100;
   recommendedDivision: Below100DivisionTarget;
   recommendedDivisionLabel: string;
@@ -374,6 +383,9 @@ export interface Below100ScanSummary {
   perfectCount: number;
   below100Count: number;
   unauditedCount: number;
+  auditedBelow100Count: number;
+  repairedInSessionCount: number;
+  readyToFinishCount: number;
   roundNumber: number;
   suggestions: Below100WorkSuggestion[];
 }
@@ -443,4 +455,91 @@ export interface CmsConnectionSettings {
   allowCrossProviderFailover?: boolean;
   disabledKeySlots?: string[];
 }
+
+export type AgentQueueJobStatus = 'queued' | 'running' | 'completed' | 'paused' | 'failed';
+
+export type AgentQueueTaskType =
+  | 'upgrade_100'
+  | 'audit_below_100'
+  | 'fix_svg'
+  | 'optimize_materi_seo'
+  | 'bank_soal'
+  | 'generate_fase_f'
+  | 'custom_command';
+
+export interface AgentQueueJob {
+  id: string;
+  ownerUid?: string;
+  chapterId: string;
+  catalogId?: string;
+  title: string;
+  nomorBab?: string;
+  mapel?: string;
+  taskType: AgentQueueTaskType;
+  instruction: string;
+  priority: number;
+  attempts: number;
+  maxAttempts: number;
+  status: AgentQueueJobStatus;
+  scoreBefore?: number;
+  scoreAfter?: number;
+  heartbeatAt?: string;
+  startedAt?: string;
+  completedAt?: string;
+  lastError?: string;
+  lastResultSummary?: string;
+  providerUsed?: string;
+  createdAtIso?: string;
+  updatedAtIso?: string;
+}
+
+export interface AgentQueueControlState {
+  id: string;
+  ownerUid?: string;
+  isPaused: boolean;
+  staleThresholdMinutes: number;
+  batchSize: number;
+  lastBatchAt?: string;
+  lastBatchSummary?: string;
+  lastTriggerSource?: string;
+  totalCompletedCount: number;
+  updatedAtIso?: string;
+}
+
+export type AgentChatIntent =
+  | 'chat_analysis'
+  | 'execute_command'
+  | 'queue_action'
+  | 'system_summary';
+
+export interface AgentChatQuickAction {
+  id: string;
+  label: string;
+  actionType:
+    | 'run_orchestrator'
+    | 'enqueue_below_100'
+    | 'enqueue_chapter'
+    | 'process_batch'
+    | 'pause_queue'
+    | 'resume_queue'
+    | 'open_qa';
+  command?: string;
+  scanMode?: 'auto_loop_100' | 'audit_below_100' | 'apply_suggestion';
+  targetChapterIds?: string[];
+  chapterId?: string;
+}
+
+export interface AgentConversationMessage {
+  id: string;
+  ownerUid?: string;
+  sessionId: string;
+  role: 'user' | 'assistant';
+  intent: AgentChatIntent;
+  content: string;
+  quickActions?: AgentChatQuickAction[];
+  contextSummary?: string;
+  providerUsed?: string;
+  createdAtIso?: string;
+}
+
 

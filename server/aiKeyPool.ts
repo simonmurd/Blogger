@@ -90,6 +90,7 @@ export interface SmartRetryAttemptTrace extends PoolAttemptTrace {
 
 interface SlotRuntimeState {
   usageCount: number;
+  consecutiveEmptyOrParseFailures?: number;
   cooldownUntil?: number;
   statusOverride?: ApiKeySlotStatus;
   wasEverActive?: boolean;
@@ -133,12 +134,12 @@ const OPENAI_COMPAT_CONFIGS: Record<string, OpenAiCompatConfig> = {
   openai: {
     engine: 'openai',
     endpointUrl: 'https://api.openai.com/v1/chat/completions',
-    models: ['gpt-4o-mini'],
+    models: ['gpt-4o-mini', 'gpt-4.1-mini'],
   },
   groq: {
     engine: 'groq',
     endpointUrl: 'https://api.groq.com/openai/v1/chat/completions',
-    models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+    models: ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant'],
   },
   openrouter: {
     engine: 'openrouter',
@@ -147,7 +148,7 @@ const OPENAI_COMPAT_CONFIGS: Record<string, OpenAiCompatConfig> = {
       'google/gemma-3-27b-it:free',
       'meta-llama/llama-3.3-70b-instruct:free',
       'mistralai/mistral-small-3.1-24b-instruct:free',
-      'qwen/qwen-2.5-72b-instruct:free',
+      'qwen/qwen3-32b:free',
       'openrouter/free',
     ],
     extraHeaders: {
@@ -158,7 +159,7 @@ const OPENAI_COMPAT_CONFIGS: Record<string, OpenAiCompatConfig> = {
   xai: {
     engine: 'xai',
     endpointUrl: 'https://api.x.ai/v1/chat/completions',
-    models: ['grok-3-mini', 'grok-2-latest', 'grok-beta'],
+    models: ['grok-3-mini', 'grok-3-mini-fast', 'grok-3'],
   },
   mistral: {
     engine: 'mistral',
@@ -168,7 +169,7 @@ const OPENAI_COMPAT_CONFIGS: Record<string, OpenAiCompatConfig> = {
   cerebras: {
     engine: 'cerebras',
     endpointUrl: 'https://api.cerebras.ai/v1/chat/completions',
-    models: ['llama-3.3-70b', 'llama3.1-8b'],
+    models: ['llama-3.3-70b', 'qwen-3-32b', 'gpt-oss-120b'],
   },
   deepseek: {
     engine: 'deepseek',
@@ -457,7 +458,7 @@ export class AiKeyPoolManager {
       {
         id: 'materi_seo',
         title: 'Divisi Editor Materi & SEO',
-        subtitle: 'Narasi Erlangga 1.500–2.200 kata, CLI & HTML Blogger',
+        subtitle: 'Narasi Erlangga 1.500–2.500 kata (3–5 sub-bab) & CLI',
       },
       {
         id: 'visual_svg',
@@ -501,6 +502,7 @@ export class AiKeyPoolManager {
   ) {
     const state = this.slotStates.get(slotId) || { usageCount: 0 };
     state.usageCount += 1;
+    state.consecutiveEmptyOrParseFailures = 0;
     state.cooldownUntil = undefined;
     state.statusOverride = 'active';
     state.wasEverActive = true;
@@ -527,29 +529,55 @@ export class AiKeyPoolManager {
     ) {
       state.statusOverride = 'invalid';
     } else if (
+      status === 402 ||
       status === 429 ||
-      /quota|rate|resource_exhausted|insufficient_quota|credit balance|no credits remaining/i.test(
+      /quota|rate|resource_exhausted|insufficient_quota|credit balance|no credits|payment required|exceeded.*quota|billing/i.test(
         message
       )
     ) {
       const isDailyOrBilling =
-        /per day|PerDay|free_tier_requests|insufficient_quota|credit balance|no credits remaining|billing/i.test(
+        status === 402 ||
+        /per day|PerDay|free_tier_requests|insufficient_quota|credit balance|no credits|payment required|billing/i.test(
           message
         );
       state.cooldownUntil = Date.now() + (isDailyOrBilling ? 10 * 60 * 1000 : 60 * 1000);
       state.statusOverride = 'quota_limited';
-    } else if (status === 400 || status === 404) {
+    } else if (
+      status === 400 ||
+      status === 404 ||
+      /does not exist|model_not_found|not_found_error|decommissioned|unknown model|model.*not available/i.test(
+        message
+      )
+    ) {
       state.statusOverride = 'invalid';
     } else if (status === 502 && /tidak memiliki akses|kosong|empty/i.test(message)) {
-      state.statusOverride = 'invalid';
+      state.statusOverride = 'quota_limited';
+      state.cooldownUntil = Date.now() + 3 * 60 * 1000;
     }
     this.slotStates.set(slotId, state);
+  }
+
+  public markSlotParseOrEmptyFailure(slotId: ApiKeySlotId, message: string): boolean {
+    const state = this.slotStates.get(slotId) || { usageCount: 0 };
+    const nextCount = (state.consecutiveEmptyOrParseFailures || 0) + 1;
+    state.consecutiveEmptyOrParseFailures = nextCount;
+    state.lastCheckedAt = new Date().toISOString();
+    state.lastError = message.slice(0, 220);
+    let enteredCooldown = false;
+    if (nextCount >= 2) {
+      state.cooldownUntil = Date.now() + 3 * 60 * 1000;
+      state.statusOverride = 'quota_limited';
+      enteredCooldown = true;
+    }
+    this.slotStates.set(slotId, state);
+    return enteredCooldown;
   }
 
   public clearSlotCooldowns() {
     for (const [slotId, state] of this.slotStates.entries()) {
       this.slotStates.set(slotId, {
         ...state,
+        consecutiveEmptyOrParseFailures: 0,
         cooldownUntil: undefined,
         statusOverride: undefined,
         lastError: undefined,
@@ -875,15 +903,26 @@ export class AiKeyPoolManager {
           message?: string;
           name?: string;
         };
+        const rawStatus = Number(errObj.status || errObj.statusCode || 0);
+        const isEmptyResponseErr =
+          rawStatus === 502 && /kosong|empty/i.test(String(errObj.message || ''));
         const isParseOrValidationErr =
           errObj.name === 'MalformedAiJsonError' ||
-          /JSON|parsing|<svg|sub_bab|terpotong|kosong/i.test(String(errObj.message || ''));
-        const status = Number(errObj.status || errObj.statusCode || (isParseOrValidationErr ? 422 : 500));
+          isEmptyResponseErr ||
+          /JSON|parsing|<svg|sub_bab|terpotong|kosong|empty/i.test(String(errObj.message || ''));
+        const resolvedStatus = Number(
+          rawStatus || (isParseOrValidationErr ? 422 : 500)
+        );
         const msg = errObj.message || 'Gagal memanggil AI engine.';
 
-        // Do not mark an otherwise healthy key slot as permanently invalid on transient parse/timeout glitches
-        if (!isParseOrValidationErr && !/timeout|abort/i.test(msg)) {
-          this.markSlotFailure(def.slotId, status, msg);
+        let cooldownHint = '';
+        if (isParseOrValidationErr) {
+          const paused = this.markSlotParseOrEmptyFailure(def.slotId, msg);
+          if (paused) {
+            cooldownHint = ' [Cooldown 3m: 2x respons kosong/format tidak valid]';
+          }
+        } else if (!/timeout|abort/i.test(msg)) {
+          this.markSlotFailure(def.slotId, resolvedStatus, msg);
         }
 
         const nextPreview = attempt < effectiveLimit ? pickNextSlot() : undefined;
@@ -896,8 +935,8 @@ export class AiKeyPoolManager {
           model: state?.detectedModel,
           outcome: nextPreview ? 'failover' : 'error',
           message: nextPreview
-            ? `Gagal dengan ${def.slotId} (${engine.toUpperCase()}: ${msg.slice(0, 95)}) -> Beralih otomatis ke ${String(nextEng).toUpperCase()} (${nextPreview.slotId})...`
-            : `Percobaan ke-${attempt} gagal pada ${def.slotId} (${engine.toUpperCase()}): ${msg.slice(0, 120)}`,
+            ? `Gagal dengan ${def.slotId} (${engine.toUpperCase()}: ${msg.slice(0, 95)})${cooldownHint} -> Beralih otomatis ke ${String(nextEng).toUpperCase()} (${nextPreview.slotId})...`
+            : `Percobaan ke-${attempt} gagal pada ${def.slotId} (${engine.toUpperCase()}): ${msg.slice(0, 120)}${cooldownHint}`,
         };
         traces.push(failTrace);
         if (onFailover) {
@@ -1645,48 +1684,60 @@ async function callCohereChatRaw(params: {
   maxTokens?: number;
   timeoutMs?: number;
 }): Promise<{ text: string; model: string }> {
-  const model = params.model || 'command-a-03-2025';
+  const candidates = [params.model || 'command-a-03-2025', 'command-r-plus-08-2024'].filter(
+    (m, i, arr) => arr.indexOf(m) === i
+  );
   const messages: Array<{ role: 'system' | 'user'; content: string }> = [];
   if (params.systemPrompt) messages.push({ role: 'system', content: params.systemPrompt });
   messages.push({ role: 'user', content: params.userPrompt });
 
-  const resp = await fetch('https://api.cohere.com/v2/chat', {
-    method: 'POST',
-    signal: AbortSignal.timeout(params.timeoutMs || 35000),
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${params.apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      messages,
-      max_tokens: params.maxTokens || 2048,
-    }),
-  });
-  const payload = (await resp.json().catch(() => ({}))) as {
-    message?: { content?: Array<{ text?: string }> } | string;
-  };
-  if (!resp.ok) {
-    throw new ProviderApiError({
-      provider: 'openai',
-      slotId: params.slotId,
-      status: resp.status,
-      message: typeof payload.message === 'string' ? payload.message : `Cohere HTTP ${resp.status}`,
-      retryable: resp.status === 429 || resp.status >= 500,
+  let lastErr: unknown;
+  for (const model of candidates) {
+    const resp = await fetch('https://api.cohere.com/v2/chat', {
+      method: 'POST',
+      signal: AbortSignal.timeout(params.timeoutMs || 35000),
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        max_tokens: params.maxTokens || 2048,
+      }),
     });
+    const payload = (await resp.json().catch(() => ({}))) as {
+      message?: { content?: Array<{ text?: string }> } | string;
+    };
+    if (!resp.ok) {
+      const errMsg = typeof payload.message === 'string' ? payload.message : `Cohere HTTP ${resp.status}`;
+      const err = new ProviderApiError({
+        provider: 'openai',
+        slotId: params.slotId,
+        status: resp.status,
+        message: errMsg,
+        retryable: resp.status === 429 || resp.status >= 500,
+      });
+      lastErr = err;
+      if (resp.status === 404 || /does not exist|not found|model/i.test(errMsg)) {
+        continue;
+      }
+      throw err;
+    }
+    const msgObj = typeof payload.message === 'object' ? payload.message : undefined;
+    const text = (msgObj?.content || []).map((c) => c.text || '').join('\n').trim();
+    if (!text) {
+      throw new ProviderApiError({
+        provider: 'openai',
+        slotId: params.slotId,
+        status: 502,
+        message: 'Cohere mengembalikan respons kosong.',
+        retryable: true,
+      });
+    }
+    return { text, model };
   }
-  const msgObj = typeof payload.message === 'object' ? payload.message : undefined;
-  const text = (msgObj?.content || []).map((c) => c.text || '').join('\n').trim();
-  if (!text) {
-    throw new ProviderApiError({
-      provider: 'openai',
-      slotId: params.slotId,
-      status: 502,
-      message: 'Cohere mengembalikan respons kosong.',
-      retryable: true,
-    });
-  }
-  return { text, model };
+  throw lastErr;
 }
 
 export async function callOpenAiChatRaw(params: {
@@ -1723,7 +1774,11 @@ export async function callClaudeMessagesRaw(params: {
   maxTokens?: number;
   timeoutMs?: number;
 }): Promise<{ text: string; model: string }> {
-  const candidates = [params.model || 'claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest', 'claude-3-haiku-20240307'].filter(
+  const candidates = [
+    params.model || 'claude-sonnet-4-5',
+    'claude-3-5-sonnet-latest',
+    'claude-3-5-haiku-latest',
+  ].filter(
     (m, i, arr) => arr.indexOf(m) === i
   );
 

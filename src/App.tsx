@@ -11,31 +11,47 @@ import { TKJ_COVER_COMBINATIONS } from './data/tkjCoverCombinations';
 import { CmsDatabaseTab } from './components/cms/CmsDatabaseTab';
 import { CmsStructuredEditorTab } from './components/cms/CmsStructuredEditorTab';
 import { CmsVisualStudioTab } from './components/cms/CmsVisualStudioTab';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { CmsQaAuditorTab } from './components/cms/CmsQaAuditorTab';
 import { CmsBankAndSettingsTab } from './components/cms/CmsBankAndSettingsTab';
 import { CmsOrchestratorTab } from './components/cms/CmsOrchestratorTab';
 import { LegacyRemasterDiffModal } from './components/cms/LegacyRemasterDiffModal';
+import { OwnerAuthGate } from './components/auth/OwnerAuthGate';
 import {
   FIREBASE_APP_CONFIG,
   firebaseAuth,
+  getOwnerFirebaseIdToken,
+  isAuthorizedOwnerUser,
+  resolveGoogleRedirectResult,
   signInWithGoogleFirebase,
   signOutFirebase,
   testFirestoreConnection,
 } from './firebase/firebaseClient';
 import {
+  appendAgentConversationToFirestore,
   appendAgentLogToFirestore,
+  clearAgentConversationsFromFirestore,
+  deleteAgentQueueJobFromFirestore,
   deleteChapterFromFirestore,
   ensureFirestoreInitialized,
+  saveAgentQueueControlToFirestore,
+  saveAgentQueueJobToFirestore,
   saveChapterToFirestore,
   saveCmsSettingsToFirestore,
+  subscribeAgentConversations,
   subscribeAgentLogs,
+  subscribeAgentQueueControl,
+  subscribeAgentQueueJobs,
   subscribeChapters,
   subscribeCmsSettings,
   subscribeQuestions,
 } from './firebase/firestoreCmsStore';
 import type {
+  AgentChatQuickAction,
+  AgentConversationMessage,
   AgentDelegationLog,
+  AgentQueueControlState,
+  AgentQueueJob,
   ApiKeySlotMetadata,
   Below100ScanSummary,
   CmsConnectionSettings,
@@ -111,6 +127,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Bot,
+  LogOut,
 } from 'lucide-react';
 
 type StudioSuite = 'cms' | 'theme';
@@ -152,6 +169,10 @@ export default function App() {
     firestoreProjectId: FIREBASE_APP_CONFIG.projectId,
     firestoreDatabaseId: FIREBASE_APP_CONFIG.firestoreDatabaseId,
   });
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [isAuthActionBusy, setIsAuthActionBusy] = useState<boolean>(false);
+  const [authGateError, setAuthGateError] = useState<string | null>(null);
+  const [avatarLoadFailed, setAvatarLoadFailed] = useState<boolean>(false);
   const [firestoreQuestions, setFirestoreQuestions] = useState<FirestoreQuestionBankDoc[]>([]);
 
   // 12-Slot Multi-Provider API Key Pool + Master Orchestrator State
@@ -162,6 +183,8 @@ export default function App() {
   const [isOrchestrating, setIsOrchestrating] = useState<boolean>(false);
   const [orchestratorSummary, setOrchestratorSummary] = useState<string | null>(null);
   const [orchestratorUpdatedIds, setOrchestratorUpdatedIds] = useState<string[]>([]);
+  const [sessionRepairedIds, setSessionRepairedIds] = useState<string[]>([]);
+  const [sessionAuditedIds, setSessionAuditedIds] = useState<string[]>([]);
   const [orchestratorRetryQueue, setOrchestratorRetryQueue] = useState<OrchestratorRetryItem[]>([]);
   const [workforceRoster, setWorkforceRoster] = useState<WorkforceRosterSnapshot | null>(null);
   const [below100Scan, setBelow100Scan] = useState<Below100ScanSummary | null>(null);
@@ -170,6 +193,23 @@ export default function App() {
   >({});
   const [autoPilotMode, setAutoPilotMode] = useState<boolean>(false);
   const orchestratorAbortRef = useRef<AbortController | null>(null);
+
+  // Conversational Kepala Agen & Persistent Background Queue (Firestore + Server Engine)
+  const [agentMessages, setAgentMessages] = useState<AgentConversationMessage[]>([]);
+  const [isAgentChatting, setIsAgentChatting] = useState<boolean>(false);
+  const [agentQueueJobs, setAgentQueueJobs] = useState<AgentQueueJob[]>([]);
+  const [agentQueueControl, setAgentQueueControl] = useState<AgentQueueControlState>({
+    id: 'queue-control-default',
+    isPaused: false,
+    staleThresholdMinutes: 4,
+    batchSize: 1,
+    totalCompletedCount: 0,
+  });
+  const [cronSecretConfigured, setCronSecretConfigured] = useState<boolean>(false);
+  const [isProcessingQueueBatch, setIsProcessingQueueBatch] = useState<boolean>(false);
+  const [isSyncingQueue, setIsSyncingQueue] = useState<boolean>(false);
+  const agentSessionIdRef = useRef<string>(`sess-${Date.now().toString(36)}`);
+  const initialQueueReconciledUidRef = useRef<string | null>(null);
 
   // Google Identity Services OAuth token kept strictly in React memory (never persisted)
   const [bloggerAccessToken, setBloggerAccessToken] = useState<string | null>(null);
@@ -197,6 +237,15 @@ export default function App() {
 
   const showToast = useCallback((kind: 'success' | 'error', text: string) => {
     setToast({ kind, text });
+  }, []);
+
+  const markChapterAudited = useCallback((postId: string) => {
+    setSessionAuditedIds((prev) => (prev.includes(postId) ? prev : [...prev, postId]));
+  }, []);
+
+  const markChapterRepaired = useCallback((postId: string) => {
+    setSessionRepairedIds((prev) => (prev.includes(postId) ? prev : [...prev, postId]));
+    setSessionAuditedIds((prev) => (prev.includes(postId) ? prev : [...prev, postId]));
   }, []);
 
   useEffect(() => {
@@ -285,22 +334,39 @@ export default function App() {
     let unsubQuestions: (() => void) | null = null;
     let unsubSettings: (() => void) | null = null;
     let unsubLogs: (() => void) | null = null;
+    let unsubQueueJobs: (() => void) | null = null;
+    let unsubQueueControl: (() => void) | null = null;
+    let unsubConversations: (() => void) | null = null;
 
     const cleanupSubscriptions = () => {
       unsubChapters?.();
       unsubQuestions?.();
       unsubSettings?.();
       unsubLogs?.();
+      unsubQueueJobs?.();
+      unsubQueueControl?.();
+      unsubConversations?.();
       unsubChapters = null;
       unsubQuestions = null;
       unsubSettings = null;
       unsubLogs = null;
+      unsubQueueJobs = null;
+      unsubQueueControl = null;
+      unsubConversations = null;
     };
+
+    void resolveGoogleRedirectResult().catch((err: unknown) => {
+      setAuthGateError(
+        err instanceof Error ? err.message : 'Gagal menyelesaikan login redirect Google.'
+      );
+    });
 
     const unsubAuth = onAuthStateChanged(firebaseAuth, async (user) => {
       cleanupSubscriptions();
+      setAuthUser(user);
+      setAvatarLoadFailed(false);
 
-      if (!user || !user.emailVerified) {
+      if (!user || !isAuthorizedOwnerUser(user)) {
         setFirebaseStatus((prev) => ({
           ...prev,
           userUid: user?.uid || null,
@@ -313,6 +379,7 @@ export default function App() {
         return;
       }
 
+      setAuthGateError(null);
       setFirebaseStatus((prev) => ({
         ...prev,
         userUid: user.uid,
@@ -389,6 +456,20 @@ export default function App() {
         unsubLogs = subscribeAgentLogs(user.uid, (logs) => {
           setAgentHistoryLogs(logs);
         });
+
+        unsubQueueJobs = subscribeAgentQueueJobs(user.uid, (jobs) => {
+          setAgentQueueJobs(jobs);
+        });
+
+        unsubQueueControl = subscribeAgentQueueControl(user.uid, (ctrl) => {
+          if (ctrl) {
+            setAgentQueueControl(ctrl);
+          }
+        });
+
+        unsubConversations = subscribeAgentConversations(user.uid, (msgs) => {
+          setAgentMessages(msgs);
+        });
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Gagal menghubungkan ke Firebase Firestore.';
         setFirebaseStatus((prev) => ({
@@ -417,7 +498,7 @@ export default function App() {
       setSettings(next);
       saveCmsConnectionSettings(next);
       const user = firebaseAuth.currentUser;
-      if (user && user.emailVerified) {
+      if (user && isAuthorizedOwnerUser(user)) {
         void saveCmsSettingsToFirestore({
           uid: user.uid,
           settings: next,
@@ -503,10 +584,17 @@ export default function App() {
         saveLocalCmsPosts(next);
         return next;
       });
+      if (
+        typeof stamped.last_audit_score === 'number' ||
+        Boolean(stamped.last_audit_report?.auditedAt) ||
+        Boolean(stamped.last_audit_report?.fiveGateQc)
+      ) {
+        markChapterAudited(stamped.id);
+      }
 
       const user = firebaseAuth.currentUser;
       let savedToFirestore = false;
-      if (user && user.emailVerified) {
+      if (user && isAuthorizedOwnerUser(user)) {
         try {
           await saveChapterToFirestore({
             uid: user.uid,
@@ -556,7 +644,7 @@ export default function App() {
       }
 
       const user = firebaseAuth.currentUser;
-      if (user && user.emailVerified) {
+      if (user && isAuthorizedOwnerUser(user)) {
         await deleteChapterFromFirestore(postId).catch(() => undefined);
       }
 
@@ -655,7 +743,7 @@ export default function App() {
     saveLocalCmsPosts(nextPosts);
     handleUpdateSettings({ ...settings, activePostId: newPost.id });
     const fbUser = firebaseAuth.currentUser;
-    if (fbUser && fbUser.emailVerified) {
+    if (fbUser && isAuthorizedOwnerUser(fbUser)) {
       void saveChapterToFirestore({
         uid: fbUser.uid,
         email: fbUser.email || null,
@@ -732,6 +820,7 @@ export default function App() {
       }
 
       await handleSavePost(normalized);
+      markChapterRepaired(normalized.id);
       handleUpdateSettings({ ...settings, activePostId: normalized.id });
       if (options?.openInEditor) {
         setCmsTab('editor');
@@ -739,7 +828,7 @@ export default function App() {
       showToast('success', `${item.nomorBab} (${item.title}) berhasil disusun lengkap oleh AI.`);
       return normalized;
     },
-    [handleSavePost, handleUpdateSettings, settings, showToast]
+    [handleSavePost, handleUpdateSettings, markChapterRepaired, settings, showToast]
   );
 
   const handleImportFromBloggerUrl = useCallback(
@@ -1000,6 +1089,7 @@ export default function App() {
         }
         const normalized = normalizeLoadedCmsPost(data.post) || data.post;
         await handleSavePost(normalized);
+        markChapterRepaired(normalized.id);
         if (data.workforce) setWorkforceRoster(data.workforce);
         const finalScore = data.fiveGateQc?.totalScore ?? normalized.last_audit_score ?? 0;
         const passed = finalScore >= 95;
@@ -1018,7 +1108,13 @@ export default function App() {
         setIsRunningFiveGate(false);
       }
     },
-    [handleSavePost, settings.allowCrossProviderFailover, settings.disabledKeySlots, showToast]
+    [
+      handleSavePost,
+      markChapterRepaired,
+      settings.allowCrossProviderFailover,
+      settings.disabledKeySlots,
+      showToast,
+    ]
   );
 
   const handleProduceFiveGateFromRaw = useCallback(
@@ -1047,6 +1143,7 @@ export default function App() {
         }
         const normalized = normalizeLoadedCmsPost(data.post) || data.post;
         await handleSavePost(normalized);
+        markChapterRepaired(normalized.id);
         handleUpdateSettings({ ...settings, activePostId: normalized.id });
         if (data.workforce) setWorkforceRoster(data.workforce);
         setCmsTab('editor');
@@ -1058,7 +1155,7 @@ export default function App() {
         setIsProducingFiveGate(false);
       }
     },
-    [handleSavePost, handleUpdateSettings, settings, showToast]
+    [handleSavePost, handleUpdateSettings, markChapterRepaired, settings, showToast]
   );
 
   const handleRemasterLegacyPost = useCallback(
@@ -1093,6 +1190,7 @@ export default function App() {
         }
         const normalized = normalizeLoadedCmsPost(data.post) || data.post;
         await handleSavePost(normalized);
+        markChapterRepaired(normalized.id);
         handleUpdateSettings({ ...settings, activePostId: normalized.id });
         setScannedBloggerPosts((prev) =>
           prev.map((s) =>
@@ -1121,6 +1219,7 @@ export default function App() {
       handleSavePost,
       handleUpdateSettings,
       inspectedBloggerPost?.bloggerPostId,
+      markChapterRepaired,
       settings,
       showToast,
     ]
@@ -1285,17 +1384,22 @@ export default function App() {
       }
       const normalized = normalizeLoadedCmsPost(data.updatedPost) || data.updatedPost;
       const liveReport = buildProBloggerAuditReport(normalized);
+      const fiveGateQc = evaluateFiveGateQc(normalized, { baseReport: liveReport });
+      const officialScore = Math.min(liveReport.publicationScore, fiveGateQc.totalScore);
       const syncedPost: ErlanggaCmsPost = {
         ...normalized,
-        last_audit_score: liveReport.publicationScore,
+        last_audit_score: officialScore,
         last_audit_report: {
           ...liveReport,
+          auditedAt: new Date().toISOString(),
+          fiveGateQc,
           overallSummary: normalized.last_audit_report?.overallSummary,
         },
       };
       handleChangeActivePost(syncedPost);
+      markChapterRepaired(syncedPost.id);
       const fbUser = firebaseAuth.currentUser;
-      if (fbUser && fbUser.emailVerified) {
+      if (fbUser && isAuthorizedOwnerUser(fbUser)) {
         void saveChapterToFirestore({
           uid: fbUser.uid,
           email: fbUser.email || null,
@@ -1307,7 +1411,7 @@ export default function App() {
         changeSummary: data.changeSummary || 'Revisi terarah diterapkan.',
       };
     },
-    [handleChangeActivePost]
+    [handleChangeActivePost, markChapterRepaired]
   );
 
   // Server AI Optimize-to-100 (Text, SEO, Examples, Rubrics & Quizzes)
@@ -1335,19 +1439,24 @@ export default function App() {
       }
       const normalized = normalizeLoadedCmsPost(data.updatedPost) || data.updatedPost;
       const liveReport = buildProBloggerAuditReport(normalized);
+      const fiveGateQc = evaluateFiveGateQc(normalized, { baseReport: liveReport });
+      const officialScore = Math.min(liveReport.publicationScore, fiveGateQc.totalScore);
       const syncedPost: ErlanggaCmsPost = {
         ...normalized,
-        last_audit_score: liveReport.publicationScore,
+        last_audit_score: officialScore,
         last_audit_report: {
           ...liveReport,
+          auditedAt: new Date().toISOString(),
+          fiveGateQc,
           overallSummary: normalized.last_audit_report?.overallSummary,
         },
         status: normalized.blogger_post_id ? 'needs_sync' : normalized.status,
         updated_at: new Date().toISOString(),
       };
       handleChangeActivePost(syncedPost);
+      markChapterRepaired(syncedPost.id);
       const fbUser = firebaseAuth.currentUser;
-      if (fbUser && fbUser.emailVerified) {
+      if (fbUser && isAuthorizedOwnerUser(fbUser)) {
         void saveChapterToFirestore({
           uid: fbUser.uid,
           email: fbUser.email || null,
@@ -1360,7 +1469,7 @@ export default function App() {
         remainingReport: liveReport,
       };
     },
-    [handleChangeActivePost]
+    [handleChangeActivePost, markChapterRepaired]
   );
 
   // Auto-generate Hero/Inline SVG diagram via AI Arsitek SVG for QA Score 100
@@ -1433,17 +1542,22 @@ export default function App() {
         updated_at: new Date().toISOString(),
       };
       const liveReport = buildProBloggerAuditReport(draftPost);
+      const fiveGateQc = evaluateFiveGateQc(draftPost, { baseReport: liveReport });
+      const officialScore = Math.min(liveReport.publicationScore, fiveGateQc.totalScore);
       const nextPost: ErlanggaCmsPost = {
         ...draftPost,
-        last_audit_score: liveReport.publicationScore,
+        last_audit_score: officialScore,
         last_audit_report: {
           ...liveReport,
+          auditedAt: new Date().toISOString(),
+          fiveGateQc,
           overallSummary: postData.last_audit_report?.overallSummary,
         },
       };
       handleChangeActivePost(nextPost);
+      markChapterRepaired(nextPost.id);
       const fbUser = firebaseAuth.currentUser;
-      if (fbUser && fbUser.emailVerified) {
+      if (fbUser && isAuthorizedOwnerUser(fbUser)) {
         void saveChapterToFirestore({
           uid: fbUser.uid,
           email: fbUser.email || null,
@@ -1452,7 +1566,7 @@ export default function App() {
       }
       return nextPost;
     },
-    [handleChangeActivePost]
+    [handleChangeActivePost, markChapterRepaired]
   );
 
   // Dynamic AI Bank Soal Generator + Safe Chapter Sync
@@ -1487,7 +1601,21 @@ export default function App() {
   const handleApplyUlanganAkhir = useCallback(
     async (nextUlanganAkhir: ErlanggaUlanganAkhir, options?: { saveToDatabase?: boolean }) => {
       if (!activePost) return;
-      const updatedPost = applyBankSoalToPost(activePost, nextUlanganAkhir);
+      const patchedPost = applyBankSoalToPost(activePost, nextUlanganAkhir);
+      const liveReport = buildProBloggerAuditReport(patchedPost);
+      const fiveGateQc = evaluateFiveGateQc(patchedPost, { baseReport: liveReport });
+      const officialScore = Math.min(liveReport.publicationScore, fiveGateQc.totalScore);
+      const updatedPost: ErlanggaCmsPost = {
+        ...patchedPost,
+        last_audit_score: officialScore,
+        last_audit_report: {
+          ...liveReport,
+          auditedAt: new Date().toISOString(),
+          fiveGateQc,
+          overallSummary: patchedPost.last_audit_report?.overallSummary,
+        },
+      };
+      markChapterRepaired(updatedPost.id);
       if (options?.saveToDatabase) {
         await handleSavePost(updatedPost);
       } else {
@@ -1498,25 +1626,69 @@ export default function App() {
         );
       }
     },
-    [activePost, handleChangeActivePost, handleSavePost, showToast]
+    [activePost, handleChangeActivePost, handleSavePost, markChapterRepaired, showToast]
   );
 
-  // Firebase Auth Sign-In / Sign-Out
-  const handleFirebaseSignIn = useCallback(async () => {
+  // Firebase Auth Sign-In / Switch Account / Sign-Out
+  const handleFirebaseSignIn = useCallback(
+    async (options?: { preferRedirect?: boolean }) => {
+      setAuthGateError(null);
+      setIsAuthActionBusy(true);
+      try {
+        const user = await signInWithGoogleFirebase(options);
+        if (user) {
+          if (isAuthorizedOwnerUser(user)) {
+            showToast(
+              'success',
+              `Masuk sebagai pemilik ${user.email}. Sinkronisasi Firebase Firestore aktif.`
+            );
+          } else {
+            showToast(
+              'error',
+              `Akun ${user.email || 'ini'} tidak diizinkan. Gunakan simonmurdani@gmail.com.`
+            );
+          }
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Gagal masuk ke akun Google Firebase.';
+        setAuthGateError(msg);
+        showToast('error', msg);
+      } finally {
+        setIsAuthActionBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleSwitchGoogleAccount = useCallback(async () => {
+    setAuthGateError(null);
+    setIsAuthActionBusy(true);
     try {
-      const user = await signInWithGoogleFirebase();
-      showToast('success', `Masuk Firebase sebagai ${user.email || user.uid}.`);
+      await signOutFirebase();
+      const user = await signInWithGoogleFirebase({ preferRedirect: false });
+      if (user && isAuthorizedOwnerUser(user)) {
+        showToast('success', `Berhasil beralih ke akun pemilik ${user.email}.`);
+      }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Gagal masuk ke akun Google Firebase.';
+      const msg = err instanceof Error ? err.message : 'Gagal mengganti akun Google.';
+      setAuthGateError(msg);
       showToast('error', msg);
+    } finally {
+      setIsAuthActionBusy(false);
     }
   }, [showToast]);
 
   const handleFirebaseSignOut = useCallback(async () => {
-    await signOutFirebase();
-    setAgentHistoryLogs([]);
-    setFirestoreQuestions([]);
-    showToast('success', 'Keluar dari sesi Firebase Firestore. Cache lokal tetap aktif.');
+    setIsAuthActionBusy(true);
+    try {
+      await signOutFirebase();
+      setAgentHistoryLogs([]);
+      setFirestoreQuestions([]);
+      setAuthGateError(null);
+      showToast('success', 'Anda telah keluar dari Simonmurd AI CMS.');
+    } finally {
+      setIsAuthActionBusy(false);
+    }
   }, [showToast]);
 
   // 12-Slot API Key Pool Management
@@ -1540,7 +1712,7 @@ export default function App() {
         setWorkforceRoster(data.workforce);
       }
       const user = firebaseAuth.currentUser;
-      if (user && user.emailVerified) {
+      if (user && isAuthorizedOwnerUser(user)) {
         await saveCmsSettingsToFirestore({
           uid: user.uid,
           settings,
@@ -1676,7 +1848,7 @@ export default function App() {
           if (evt.type === 'log' && evt.log) {
             const logItem = evt.log;
             setAgentLiveLogs((prev) => [logItem, ...prev.slice(0, 149)]);
-            if (currentUser && currentUser.emailVerified && logItem.status !== 'running') {
+            if (currentUser && isAuthorizedOwnerUser(currentUser) && logItem.status !== 'running') {
               void appendAgentLogToFirestore(currentUser.uid, logItem).catch(() => undefined);
             }
           } else if (evt.type === 'workforce' && evt.workforce) {
@@ -1702,6 +1874,11 @@ export default function App() {
             setOrchestratorUpdatedIds((prev) =>
               prev.includes(normalized.id) ? prev : [...prev, normalized.id]
             );
+            if (evt.sourceModel === 'below100-auditor') {
+              markChapterAudited(normalized.id);
+            } else {
+              markChapterRepaired(normalized.id);
+            }
             setUpdatedScoreHistory((prev) => ({
               ...prev,
               [normalized.id]: {
@@ -1718,7 +1895,7 @@ export default function App() {
                 )
               );
             }
-            if (currentUser && currentUser.emailVerified) {
+            if (currentUser && isAuthorizedOwnerUser(currentUser)) {
               await saveChapterToFirestore({
                 uid: currentUser.uid,
                 email: currentUser.email || null,
@@ -1768,8 +1945,632 @@ export default function App() {
         setIsOrchestrating(false);
       }
     },
-    [activePost?.id, autoPilotMode, posts, refreshKeyPoolStatus, scannedBloggerPosts, settings, showToast]
+    [
+      activePost?.id,
+      autoPilotMode,
+      markChapterAudited,
+      markChapterRepaired,
+      posts,
+      refreshKeyPoolStatus,
+      scannedBloggerPosts,
+      settings,
+      showToast,
+    ]
   );
+
+  // Authenticated fetch helper for protected owner-only backend routes (/api/agent/chat & /api/agent/queue/*)
+  const fetchAuthorizedAgentApi = useCallback(async (url: string, init?: RequestInit) => {
+    const idToken = await getOwnerFirebaseIdToken();
+    if (!idToken) {
+      throw new Error('Sesi Google pemilik belum siap. Silakan muat ulang atau masuk kembali.');
+    }
+    const headers = new Headers(init?.headers || {});
+    headers.set('Authorization', `Bearer ${idToken}`);
+    if (init?.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const resp = await fetch(url, { ...init, headers });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error((data as { error?: string }).error || `Permintaan gagal (HTTP ${resp.status}).`);
+    }
+    return data as Record<string, unknown>;
+  }, []);
+
+  // Reconcile server background queue results (including batches run while browser/HP tab was closed) into Firestore
+  const reconcileServerQueuePayloadToFirestore = useCallback(
+    async (payload: {
+      pendingChapters?: ErlanggaCmsPost[];
+      updatedPosts?: ErlanggaCmsPost[];
+      jobs?: AgentQueueJob[];
+      allJobs?: AgentQueueJob[];
+      control?: AgentQueueControlState;
+      recentBackgroundLogs?: Array<Omit<AgentDelegationLog, 'ownerUid'>>;
+      newLogs?: Array<Omit<AgentDelegationLog, 'ownerUid'>>;
+      cronSecretConfigured?: boolean;
+      recoveredStaleCount?: number;
+    }) => {
+      if (typeof payload.cronSecretConfigured === 'boolean') {
+        setCronSecretConfigured(payload.cronSecretConfigured);
+      }
+      const user = firebaseAuth.currentUser;
+      const chaptersToCommit = [
+        ...(Array.isArray(payload.pendingChapters) ? payload.pendingChapters : []),
+        ...(Array.isArray(payload.updatedPosts) ? payload.updatedPosts : []),
+      ];
+      const uniqueChapterMap = new Map<string, ErlanggaCmsPost>();
+      for (const ch of chaptersToCommit) {
+        const normalized = normalizeLoadedCmsPost(ch) || ch;
+        if (normalized?.id) uniqueChapterMap.set(normalized.id, normalized);
+      }
+      const uniqueChapters = Array.from(uniqueChapterMap.values());
+
+      if (uniqueChapters.length > 0) {
+        setPosts((prev) => {
+          let next = [...prev];
+          for (const ch of uniqueChapters) {
+            const exists = next.some((p) => p.id === ch.id);
+            next = exists ? next.map((p) => (p.id === ch.id ? ch : p)) : [ch, ...next];
+          }
+          saveLocalCmsPosts(next);
+          return next;
+        });
+        for (const ch of uniqueChapters) {
+          markChapterRepaired(ch.id);
+          setOrchestratorUpdatedIds((prev) => (prev.includes(ch.id) ? prev : [...prev, ch.id]));
+        }
+      }
+
+      const nextJobs = Array.isArray(payload.allJobs)
+        ? payload.allJobs
+        : Array.isArray(payload.jobs)
+        ? payload.jobs
+        : null;
+      if (nextJobs) {
+        setAgentQueueJobs(nextJobs);
+      }
+      if (payload.control) {
+        setAgentQueueControl(payload.control);
+      }
+
+      if (user && isAuthorizedOwnerUser(user)) {
+        const syncedChapterIds: string[] = [];
+        for (const ch of uniqueChapters) {
+          try {
+            await saveChapterToFirestore({
+              uid: user.uid,
+              email: user.email || null,
+              post: ch,
+              sourceModel: 'background-queue-worker',
+            });
+            syncedChapterIds.push(ch.id);
+          } catch {
+            // Keep pending on server for retry on next load
+          }
+        }
+        if (nextJobs) {
+          for (const job of nextJobs.slice(0, 60)) {
+            await saveAgentQueueJobToFirestore(user.uid, job).catch(() => undefined);
+          }
+        }
+        if (payload.control) {
+          await saveAgentQueueControlToFirestore(user.uid, payload.control).catch(() => undefined);
+        }
+        const logsToPersist = Array.isArray(payload.newLogs) ? payload.newLogs : [];
+        for (const lg of logsToPersist.slice(0, 15)) {
+          await appendAgentLogToFirestore(user.uid, lg).catch(() => undefined);
+        }
+        if (syncedChapterIds.length > 0) {
+          await fetchAuthorizedAgentApi('/api/agent/queue/control', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'ack_sync', chapterIds: syncedChapterIds }),
+          }).catch(() => undefined);
+          showToast(
+            'success',
+            `${syncedChapterIds.length} hasil bab dari antrean latar belakang disinkronkan ke Firebase Firestore.`
+          );
+        }
+      }
+    },
+    [fetchAuthorizedAgentApi, markChapterRepaired, showToast]
+  );
+
+  const handleSyncAndRecoverQueue = useCallback(async () => {
+    const user = firebaseAuth.currentUser;
+    if (!user || !isAuthorizedOwnerUser(user)) return;
+    setIsSyncingQueue(true);
+    try {
+      const data = await fetchAuthorizedAgentApi('/api/agent/queue/sync', {
+        method: 'POST',
+        body: JSON.stringify({
+          posts,
+          jobs: agentQueueJobs,
+          control: agentQueueControl,
+          disabledKeySlots: settings.disabledKeySlots || [],
+          allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+        }),
+      });
+      await reconcileServerQueuePayloadToFirestore(data as any);
+      const recovered = Number(data.recoveredStaleCount || 0);
+      if (recovered > 0) {
+        showToast(
+          'success',
+          `${recovered} item antrean macet (running > ${agentQueueControl.staleThresholdMinutes || 4} menit tanpa heartbeat) dipulihkan kembali ke queued.`
+        );
+      }
+    } catch (err: unknown) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal menyinkronkan antrean latar belakang.');
+    } finally {
+      setIsSyncingQueue(false);
+    }
+  }, [
+    agentQueueControl,
+    agentQueueJobs,
+    fetchAuthorizedAgentApi,
+    posts,
+    reconcileServerQueuePayloadToFirestore,
+    settings.allowCrossProviderFailover,
+    settings.disabledKeySlots,
+    showToast,
+  ]);
+
+  // Automatically sync & recover background queue once when authorized owner opens the app
+  useEffect(() => {
+    if (!authUser || !isAuthorizedOwnerUser(authUser) || posts.length === 0) return;
+    if (initialQueueReconciledUidRef.current === authUser.uid) return;
+    initialQueueReconciledUidRef.current = authUser.uid;
+    void handleSyncAndRecoverQueue();
+  }, [authUser, handleSyncAndRecoverQueue, posts.length]);
+
+  const handleEnqueueBelow100 = useCallback(async () => {
+    setIsSyncingQueue(true);
+    try {
+      const data = await fetchAuthorizedAgentApi('/api/agent/queue/enqueue', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'below_100',
+          posts,
+          disabledKeySlots: settings.disabledKeySlots || [],
+          allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+        }),
+      });
+      await reconcileServerQueuePayloadToFirestore({
+        allJobs: data.allJobs as AgentQueueJob[],
+        control: data.control as AgentQueueControlState,
+      });
+      const addedCount = Array.isArray(data.addedOrUpdated) ? data.addedOrUpdated.length : 0;
+      showToast(
+        'success',
+        `${addedCount} bab berskor < 100/100 dimasukkan ke antrean persisten Firestore & server.`
+      );
+    } catch (err: unknown) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal memasukkan bab ke antrean.');
+    } finally {
+      setIsSyncingQueue(false);
+    }
+  }, [
+    fetchAuthorizedAgentApi,
+    posts,
+    reconcileServerQueuePayloadToFirestore,
+    settings.allowCrossProviderFailover,
+    settings.disabledKeySlots,
+    showToast,
+  ]);
+
+  const handleEnqueueSingleChapter = useCallback(
+    async (chapterId: string, instruction: string) => {
+      const target = posts.find((p) => p.id === chapterId);
+      if (!target) return;
+      const score = Math.min(
+        buildProBloggerAuditReport(target).publicationScore,
+        evaluateFiveGateQc(target).totalScore
+      );
+      setIsSyncingQueue(true);
+      try {
+        const data = await fetchAuthorizedAgentApi('/api/agent/queue/enqueue', {
+          method: 'POST',
+          body: JSON.stringify({
+            mode: 'custom',
+            posts,
+            disabledKeySlots: settings.disabledKeySlots || [],
+            allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+            jobs: [
+              {
+                id: `qjob-${target.id}`,
+                chapterId: target.id,
+                title: `${target.meta.nomor_bab} · ${target.meta.judul_bab}`,
+                nomorBab: target.meta.nomor_bab,
+                mapel: target.meta.mapel,
+                taskType: 'upgrade_100',
+                instruction,
+                priority: Math.max(1, score * 10),
+                maxAttempts: 4,
+                scoreBefore: score,
+              },
+            ],
+          }),
+        });
+        await reconcileServerQueuePayloadToFirestore({
+          allJobs: data.allJobs as AgentQueueJob[],
+          control: data.control as AgentQueueControlState,
+        });
+        showToast('success', `"${target.meta.nomor_bab}" masuk antrean latar belakang Firestore.`);
+      } catch (err: unknown) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal mengantrekan bab.');
+      } finally {
+        setIsSyncingQueue(false);
+      }
+    },
+    [
+      fetchAuthorizedAgentApi,
+      posts,
+      reconcileServerQueuePayloadToFirestore,
+      settings.allowCrossProviderFailover,
+      settings.disabledKeySlots,
+      showToast,
+    ]
+  );
+
+  const handlePauseBackgroundQueue = useCallback(async () => {
+    setIsSyncingQueue(true);
+    try {
+      const data = await fetchAuthorizedAgentApi('/api/agent/queue/control', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'pause' }),
+      });
+      await reconcileServerQueuePayloadToFirestore({
+        allJobs: data.jobs as AgentQueueJob[],
+        control: data.control as AgentQueueControlState,
+      });
+      showToast('success', 'Antrean latar belakang dijeda (paused) di Firestore & server.');
+    } catch (err: unknown) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal menjeda antrean.');
+    } finally {
+      setIsSyncingQueue(false);
+    }
+  }, [fetchAuthorizedAgentApi, reconcileServerQueuePayloadToFirestore, showToast]);
+
+  const handleResumeBackgroundQueue = useCallback(async () => {
+    setIsSyncingQueue(true);
+    try {
+      const data = await fetchAuthorizedAgentApi('/api/agent/queue/control', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'resume' }),
+      });
+      await reconcileServerQueuePayloadToFirestore({
+        allJobs: data.jobs as AgentQueueJob[],
+        control: data.control as AgentQueueControlState,
+      });
+      showToast('success', 'Antrean latar belakang dilanjutkan (aktif) di Firestore & server.');
+    } catch (err: unknown) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal melanjutkan antrean.');
+    } finally {
+      setIsSyncingQueue(false);
+    }
+  }, [fetchAuthorizedAgentApi, reconcileServerQueuePayloadToFirestore, showToast]);
+
+  const handleProcessOneBackgroundBatch = useCallback(async () => {
+    setIsProcessingQueueBatch(true);
+    try {
+      const data = await fetchAuthorizedAgentApi('/api/agent/queue/process-batch', {
+        method: 'POST',
+        body: JSON.stringify({
+          batchSize: 1,
+          triggerSource: 'manual_ui_button',
+          posts,
+          disabledKeySlots: settings.disabledKeySlots || [],
+          allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+        }),
+      });
+      await reconcileServerQueuePayloadToFirestore(data as any);
+      void refreshKeyPoolStatus();
+      const summary = String(data.summary || 'Batch selesai diproses.');
+      showToast(data.executed ? 'success' : 'error', summary);
+    } catch (err: unknown) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal memproses 1 batch antrean.');
+    } finally {
+      setIsProcessingQueueBatch(false);
+    }
+  }, [
+    fetchAuthorizedAgentApi,
+    posts,
+    reconcileServerQueuePayloadToFirestore,
+    refreshKeyPoolStatus,
+    settings.allowCrossProviderFailover,
+    settings.disabledKeySlots,
+    showToast,
+  ]);
+
+  const handleRemoveBackgroundQueueJob = useCallback(
+    async (jobId: string) => {
+      setIsSyncingQueue(true);
+      try {
+        const data = await fetchAuthorizedAgentApi('/api/agent/queue/control', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'remove', jobId }),
+        });
+        setAgentQueueJobs((data.jobs as AgentQueueJob[]) || []);
+        const user = firebaseAuth.currentUser;
+        if (user && isAuthorizedOwnerUser(user)) {
+          await deleteAgentQueueJobFromFirestore(jobId).catch(() => undefined);
+        }
+      } catch (err: unknown) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal menghapus item antrean.');
+      } finally {
+        setIsSyncingQueue(false);
+      }
+    },
+    [fetchAuthorizedAgentApi, showToast]
+  );
+
+  const handleClearDoneQueueJobs = useCallback(async () => {
+    setIsSyncingQueue(true);
+    try {
+      const data = await fetchAuthorizedAgentApi('/api/agent/queue/control', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'clear_done' }),
+      });
+      setAgentQueueJobs((data.jobs as AgentQueueJob[]) || []);
+      const removedIds = Array.isArray(data.removedIds) ? (data.removedIds as string[]) : [];
+      const user = firebaseAuth.currentUser;
+      if (user && isAuthorizedOwnerUser(user)) {
+        for (const id of removedIds) {
+          await deleteAgentQueueJobFromFirestore(id).catch(() => undefined);
+        }
+      }
+      showToast('success', `${removedIds.length} tugas selesai/gagal dibersihkan dari antrean.`);
+    } catch (err: unknown) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal membersihkan antrean.');
+    } finally {
+      setIsSyncingQueue(false);
+    }
+  }, [fetchAuthorizedAgentApi, showToast]);
+
+  const persistConversationMessage = useCallback(
+    async (msg: Omit<AgentConversationMessage, 'ownerUid'>) => {
+      setAgentMessages((prev) => {
+        if (prev.some((m) => m.id === msg.id)) return prev;
+        return [...prev.slice(-79), msg];
+      });
+      const user = firebaseAuth.currentUser;
+      if (user && isAuthorizedOwnerUser(user)) {
+        await appendAgentConversationToFirestore(user.uid, msg).catch(() => undefined);
+      }
+    },
+    []
+  );
+
+  const handleSendAgentChat = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim();
+      if (trimmed.length < 2) return;
+      const nowIso = new Date().toISOString();
+      const userMsg: Omit<AgentConversationMessage, 'ownerUid'> = {
+        id: `msg-u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        sessionId: agentSessionIdRef.current,
+        role: 'user',
+        intent: 'chat_analysis',
+        content: trimmed,
+        createdAtIso: nowIso,
+      };
+      await persistConversationMessage(userMsg);
+
+      setIsAgentChatting(true);
+      try {
+        const res = await fetchAuthorizedAgentApi('/api/agent/chat', {
+          method: 'POST',
+          body: JSON.stringify({
+            message: trimmed,
+            history: [...agentMessages.slice(-10), userMsg].map((m) => ({
+              role: m.role,
+              content: m.content,
+              intent: m.intent,
+            })),
+            posts,
+            disabledKeySlots: settings.disabledKeySlots || [],
+            allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+            sessionRepairedIds,
+            sessionAuditedIds,
+          }),
+        });
+
+        const replyMsg: Omit<AgentConversationMessage, 'ownerUid'> = {
+          id: `msg-a-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          sessionId: agentSessionIdRef.current,
+          role: 'assistant',
+          intent: (res.intent as AgentConversationMessage['intent']) || 'chat_analysis',
+          content: String(res.reply || 'Permintaan diterima.'),
+          quickActions: Array.isArray(res.quickActions)
+            ? (res.quickActions as AgentChatQuickAction[])
+            : undefined,
+          contextSummary: typeof res.contextSummary === 'string' ? res.contextSummary : undefined,
+          providerUsed: typeof res.providerUsed === 'string' ? res.providerUsed : undefined,
+          createdAtIso: new Date().toISOString(),
+        };
+        await persistConversationMessage(replyMsg);
+
+        // Automatically execute when intent is an actionable command or queue directive
+        const plan = res.executionPlan as
+          | {
+              kind?: 'run_orchestrator' | 'queue_directive';
+              command?: string;
+              scanMode?: 'auto_loop_100' | 'audit_below_100' | 'apply_suggestion';
+              targetChapterIds?: string[];
+              autoPilot?: boolean;
+              includeLegacyBatch?: boolean;
+              queueDirective?: 'pause' | 'resume' | 'process_batch' | 'enqueue_below_100' | 'enqueue_chapters';
+            }
+          | undefined;
+
+        setIsAgentChatting(false);
+
+        if (plan?.kind === 'queue_directive' && plan.queueDirective) {
+          if (plan.queueDirective === 'pause') {
+            await handlePauseBackgroundQueue();
+          } else if (plan.queueDirective === 'resume') {
+            await handleResumeBackgroundQueue();
+          } else if (plan.queueDirective === 'process_batch') {
+            await handleProcessOneBackgroundBatch();
+          } else if (plan.queueDirective === 'enqueue_below_100') {
+            await handleEnqueueBelow100();
+          } else if (
+            plan.queueDirective === 'enqueue_chapters' &&
+            Array.isArray(plan.targetChapterIds) &&
+            plan.targetChapterIds.length > 0
+          ) {
+            for (const cid of plan.targetChapterIds) {
+              await handleEnqueueSingleChapter(cid, plan.command || trimmed);
+            }
+          }
+        } else if (plan?.kind === 'run_orchestrator' && plan.command) {
+          await handleRunOrchestratorCommand(plan.command, {
+            autoPilot: plan.autoPilot,
+            includeLegacyBatch: plan.includeLegacyBatch,
+            targetChapterIds: plan.targetChapterIds,
+            scanMode: plan.scanMode,
+          });
+          await persistConversationMessage({
+            id: `msg-s-${Date.now().toString(36)}`,
+            sessionId: agentSessionIdRef.current,
+            role: 'assistant',
+            intent: 'system_summary',
+            content:
+              'Eksekusi perintah delegasi multi-agen telah selesai dijalankan dan hasilnya otomatis tersimpan ke Firebase Firestore. Anda dapat memeriksa skor terbaru pada Kartu Saran Prioritas atau memberi instruksi lanjutan.',
+            providerUsed: 'ORCHESTRATOR_DONE',
+            createdAtIso: new Date().toISOString(),
+          });
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Gagal memproses percakapan Kepala Agen.';
+        showToast('error', msg);
+        throw err;
+      } finally {
+        setIsAgentChatting(false);
+      }
+    },
+    [
+      agentMessages,
+      fetchAuthorizedAgentApi,
+      handleEnqueueBelow100,
+      handleEnqueueSingleChapter,
+      handlePauseBackgroundQueue,
+      handleProcessOneBackgroundBatch,
+      handleResumeBackgroundQueue,
+      handleRunOrchestratorCommand,
+      persistConversationMessage,
+      posts,
+      sessionAuditedIds,
+      sessionRepairedIds,
+      settings.allowCrossProviderFailover,
+      settings.disabledKeySlots,
+      showToast,
+    ]
+  );
+
+  const handleOpenChapterQa = useCallback(
+    (postId: string) => {
+      handleSelectPost(postId);
+      setCmsTab('qa');
+
+      const targetPost = posts.find((p) => p.id === postId);
+      if (!targetPost) return;
+
+      const freshPro = buildProBloggerAuditReport(targetPost);
+      const freshFiveGate = evaluateFiveGateQc(targetPost, { baseReport: freshPro });
+      const officialScore = Math.min(freshPro.publicationScore, freshFiveGate.totalScore);
+      markChapterAudited(postId);
+
+      const needsStamp =
+        targetPost.last_audit_score !== officialScore ||
+        !targetPost.last_audit_report?.fiveGateQc ||
+        !targetPost.last_audit_report?.auditedAt;
+
+      if (needsStamp) {
+        const auditedPost: ErlanggaCmsPost = {
+          ...targetPost,
+          last_audit_score: officialScore,
+          last_audit_report: {
+            ...freshPro,
+            auditedAt: new Date().toISOString(),
+            fiveGateQc: freshFiveGate,
+            overallSummary: targetPost.last_audit_report?.overallSummary,
+          },
+        };
+        setPosts((prev) => {
+          const next = prev.map((p) => (p.id === postId ? auditedPost : p));
+          saveLocalCmsPosts(next);
+          return next;
+        });
+        const fbUser = firebaseAuth.currentUser;
+        if (fbUser && isAuthorizedOwnerUser(fbUser)) {
+          void saveChapterToFirestore({
+            uid: fbUser.uid,
+            email: fbUser.email || null,
+            post: auditedPost,
+            sourceModel: 'qa-tab-inspect',
+          }).catch(() => undefined);
+        }
+      }
+    },
+    [handleSelectPost, markChapterAudited, posts]
+  );
+
+  const handleAgentQuickAction = useCallback(
+    async (action: AgentChatQuickAction) => {
+      if (action.actionType === 'pause_queue') {
+        await handlePauseBackgroundQueue();
+        return;
+      }
+      if (action.actionType === 'resume_queue') {
+        await handleResumeBackgroundQueue();
+        return;
+      }
+      if (action.actionType === 'process_batch') {
+        await handleProcessOneBackgroundBatch();
+        return;
+      }
+      if (action.actionType === 'enqueue_below_100') {
+        await handleEnqueueBelow100();
+        return;
+      }
+      if (action.actionType === 'enqueue_chapter' && action.chapterId) {
+        await handleEnqueueSingleChapter(
+          action.chapterId,
+          action.command || 'Tingkatkan bab ini menuju skor 100/100.'
+        );
+        return;
+      }
+      if (action.actionType === 'open_qa' && action.chapterId) {
+        handleOpenChapterQa(action.chapterId);
+        return;
+      }
+      if (action.actionType === 'run_orchestrator' && action.command) {
+        await handleRunOrchestratorCommand(action.command, {
+          scanMode: action.scanMode,
+          targetChapterIds: action.targetChapterIds,
+        });
+      }
+    },
+    [
+      handleEnqueueBelow100,
+      handleEnqueueSingleChapter,
+      handleOpenChapterQa,
+      handlePauseBackgroundQueue,
+      handleProcessOneBackgroundBatch,
+      handleResumeBackgroundQueue,
+      handleRunOrchestratorCommand,
+    ]
+  );
+
+  const handleClearAgentConversation = useCallback(async () => {
+    const idsToDelete = agentMessages.map((m) => m.id);
+    setAgentMessages([]);
+    const user = firebaseAuth.currentUser;
+    if (user && isAuthorizedOwnerUser(user) && idsToDelete.length > 0) {
+      await clearAgentConversationsFromFirestore(user.uid, idsToDelete).catch(() => undefined);
+    }
+    showToast('success', 'Riwayat percakapan Kepala Agen dibersihkan.');
+  }, [agentMessages, showToast]);
 
   // Legacy Theme XML Handlers
   const handleDownloadXml = () => {
@@ -1790,33 +2591,78 @@ export default function App() {
     setTimeout(() => setCopiedQuick(false), 2000);
   };
 
+  // Mandatory Owner-Only Authentication Gate (simonmurdani@gmail.com)
+  if (firebaseStatus.authLoading) {
+    return (
+      <OwnerAuthGate
+        mode="loading"
+        isBusy={isAuthActionBusy}
+        authError={authGateError}
+        onSignIn={handleFirebaseSignIn}
+        onSwitchAccount={handleSwitchGoogleAccount}
+        onSignOut={handleFirebaseSignOut}
+      />
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <OwnerAuthGate
+        mode="unauthenticated"
+        isBusy={isAuthActionBusy}
+        authError={authGateError}
+        onSignIn={handleFirebaseSignIn}
+        onSwitchAccount={handleSwitchGoogleAccount}
+        onSignOut={handleFirebaseSignOut}
+      />
+    );
+  }
+
+  if (!isAuthorizedOwnerUser(authUser)) {
+    return (
+      <OwnerAuthGate
+        mode="unauthorized"
+        currentEmail={authUser.email}
+        currentDisplayName={authUser.displayName}
+        emailVerified={authUser.emailVerified}
+        isBusy={isAuthActionBusy}
+        authError={authGateError}
+        onSignIn={handleFirebaseSignIn}
+        onSwitchAccount={handleSwitchGoogleAccount}
+        onSignOut={handleFirebaseSignOut}
+      />
+    );
+  }
+
+  const ownerInitial = (authUser.displayName || authUser.email || 'S').trim().charAt(0).toUpperCase();
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-['Plus_Jakarta_Sans',sans-serif]">
+    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-slate-950 text-slate-100 flex flex-col font-['Plus_Jakarta_Sans',sans-serif]">
       {/* ========================================================
-          TOP STUDIO CONTROL HEADER
+          TOP STUDIO CONTROL HEADER (Responsive Desktop + Mobile)
           ======================================================== */}
       <header className="border-b border-slate-800 bg-slate-900/95 backdrop-blur-md sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          {/* Brand Title + Suite Mode Switcher */}
-          <div className="flex items-center gap-3">
-            <FuturisticLogoS className="w-9 h-9 shrink-0" />
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display font-extrabold text-sm sm:text-base tracking-tight text-white">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 sm:gap-3">
+          {/* Brand Title */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <FuturisticLogoS className="w-8 h-8 sm:w-9 sm:h-9 shrink-0" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h1 className="font-display font-extrabold text-sm sm:text-base tracking-tight text-white truncate">
                   Simonmurd AI CMS
                 </h1>
-                <span className="text-[11px] font-medium text-cyan-400">
+                <span className="hidden lg:inline text-[11px] font-medium text-cyan-400 whitespace-nowrap shrink-0">
                   Blogger Sync Studio
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">
-                JSON Modul Simonmurd · Google Sheets &amp; Drive · Blogger API v3 · Tema XML Simonmurd
+              <p className="hidden xl:block text-[11px] text-slate-400 truncate">
+                JSON Modul Simonmurd · Firebase Firestore · Blogger API v3 · Tema XML Simonmurd
               </p>
             </div>
           </div>
 
-          {/* Primary Suite Switcher */}
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
+          {/* Primary Suite Switcher (Desktop) */}
+          <div className="hidden md:flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800 shrink-0">
             <button
               type="button"
               onClick={() => setStudioSuite('cms')}
@@ -1841,180 +2687,258 @@ export default function App() {
             </button>
           </div>
 
-          {/* Quick Actions (XML Template preserved) */}
-          <div className="flex items-center gap-2">
+          {/* Quick Actions + Owner Account & Logout */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
+              aria-label="Cara Pasang Tema XML"
               onClick={() => setIsGuideOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors"
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 whitespace-nowrap shrink-0 transition-colors"
             >
-              <HelpCircle className="w-3.5 h-3.5 text-blue-400" />
-              <span className="hidden sm:inline">Cara Pasang</span>
+              <HelpCircle className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <span className="hidden xl:inline">Cara Pasang</span>
             </button>
 
             <button
               type="button"
+              aria-label="Salin Kode XML"
               onClick={handleQuickCopy}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors"
+              className="hidden lg:inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 whitespace-nowrap shrink-0 transition-colors"
             >
               {copiedQuick ? (
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               ) : (
-                <Copy className="w-3.5 h-3.5" />
+                <Copy className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span className="hidden sm:inline">{copiedQuick ? 'Tersalin' : 'Salin XML'}</span>
+              <span className="hidden xl:inline">{copiedQuick ? 'Tersalin' : 'Salin XML'}</span>
             </button>
 
             <button
               type="button"
+              aria-label="Unduh Tema .XML"
               onClick={handleDownloadXml}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors"
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Unduh .XML</span>
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Unduh .XML</span>
             </button>
+
+            <div className="flex items-center gap-2 pl-1.5 sm:pl-2 sm:border-l sm:border-slate-800 min-w-0">
+              {authUser.photoURL && !avatarLoadFailed ? (
+                <img
+                  src={authUser.photoURL}
+                  alt={authUser.displayName || authUser.email || 'Pemilik Simonmurd AI CMS'}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarLoadFailed(true)}
+                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-slate-700 object-cover shrink-0"
+                />
+              ) : (
+                <div
+                  aria-hidden="true"
+                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-cyan-950 border border-cyan-700/80 text-cyan-200 text-xs font-bold flex items-center justify-center shrink-0"
+                >
+                  {ownerInitial}
+                </div>
+              )}
+
+              <div className="hidden md:flex flex-col min-w-0 max-w-[165px]">
+                <span className="text-[11px] font-semibold text-white truncate leading-tight">
+                  {authUser.displayName || 'Pemilik Studio'}
+                </span>
+                <span className="text-[10px] font-mono text-slate-400 truncate leading-tight">
+                  {authUser.email}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                disabled={isAuthActionBusy}
+                onClick={() => void handleFirebaseSignOut()}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-rose-800/70 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-50 text-xs font-semibold text-rose-200 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>Keluar</span>
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Navigation Sub-bar */}
-        <div className="border-t border-slate-800/80 bg-slate-950/75 px-4 py-2">
-          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+        {/* Navigation Sub-bar (Single-line swipeable strip on mobile, full nav on desktop) */}
+        <div className="border-t border-slate-800/80 bg-slate-950/85 px-3 sm:px-4 py-1.5">
+          <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center md:justify-between gap-1.5">
+            {/* Mobile Suite Switcher + Active Account Email */}
+            <div className="flex md:hidden items-center justify-between gap-2 pb-1 border-b border-slate-800/70">
+              <span className="text-[11px] font-mono text-slate-400 truncate min-w-0">
+                {authUser.email}
+              </span>
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-900 border border-slate-800 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setStudioSuite('cms')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    studioSuite === 'cms'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  CMS Studio
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStudioSuite('theme')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    studioSuite === 'theme'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Tema XML
+                </button>
+              </div>
+            </div>
+
             {studioSuite === 'cms' ? (
-              <nav aria-label="Navigasi CMS Simonmurd" className="flex flex-wrap items-center gap-1">
+              <nav
+                aria-label="Navigasi CMS Simonmurd"
+                className="flex items-center gap-1 overflow-x-auto no-scrollbar flex-nowrap md:flex-wrap -mx-1 px-1"
+              >
                 <button
                   type="button"
                   onClick={() => setCmsTab('database')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     cmsTab === 'database'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <Database className="w-3.5 h-3.5" />
+                  <Database className="w-3.5 h-3.5 shrink-0" />
                   Database Postingan
                 </button>
                 <button
                   type="button"
                   onClick={() => setCmsTab('editor')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     cmsTab === 'editor'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <FileEdit className="w-3.5 h-3.5" />
-                  Editor Terstruktur &amp; Preview Blogger
+                  <FileEdit className="w-3.5 h-3.5 shrink-0" />
+                  Editor &amp; Preview Blogger
                 </button>
                 <button
                   type="button"
                   onClick={() => setCmsTab('visuals')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     cmsTab === 'visuals'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <ImageIcon className="w-3.5 h-3.5" />
-                  Studio Visual &amp; Gambar
+                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                  Studio Visual
                 </button>
                 <button
                   type="button"
                   onClick={() => setCmsTab('qa')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     cmsTab === 'qa'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   AI QA Auditor
                 </button>
                 <button
                   type="button"
                   onClick={() => setCmsTab('agent')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     cmsTab === 'agent'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <Bot className="w-3.5 h-3.5 text-cyan-300" />
+                  <Bot className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                   Kepala Agen AI CMS
                 </button>
                 <button
                   type="button"
                   onClick={() => setCmsTab('settings')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     cmsTab === 'settings'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <Settings2 className="w-3.5 h-3.5" />
-                  Bank Soal &amp; Pengaturan Koneksi
+                  <Settings2 className="w-3.5 h-3.5 shrink-0" />
+                  Bank Soal &amp; Koneksi
                 </button>
               </nav>
             ) : (
-              <nav aria-label="Navigasi Tema XML dan SVG" className="flex flex-wrap items-center gap-1">
+              <nav
+                aria-label="Navigasi Tema XML dan SVG"
+                className="flex items-center gap-1 overflow-x-auto no-scrollbar flex-nowrap md:flex-wrap -mx-1 px-1"
+              >
                 <button
                   type="button"
                   onClick={() => setThemeTab('preview')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     themeTab === 'preview'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <Eye className="w-3.5 h-3.5" />
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
                   Live Preview
                 </button>
                 <button
                   type="button"
                   onClick={() => setThemeTab('covers')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     themeTab === 'covers'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
                   {TKJ_COVER_COMBINATIONS.length} Cover TKJ
                 </button>
                 <button
                   type="button"
                   onClick={() => setThemeTab('svg-ai')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     themeTab === 'svg-ai'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <Wand2 className="w-3.5 h-3.5 text-cyan-300" />
+                  <Wand2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                   SVG AI Teori
                 </button>
                 <button
                   type="button"
                   onClick={() => setThemeTab('code')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     themeTab === 'code'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <Code2 className="w-3.5 h-3.5" />
+                  <Code2 className="w-3.5 h-3.5 shrink-0" />
                   Kode XML &amp; Widget
                 </button>
                 <button
                   type="button"
                   onClick={() => setThemeTab('audit')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  className={`flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                     themeTab === 'audit'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-400 hover:text-white hover:bg-slate-900'
                   }`}
                 >
-                  <Gauge className="w-3.5 h-3.5" />
-                  Audit SEO &amp; Performa
+                  <Gauge className="w-3.5 h-3.5 shrink-0" />
+                  Audit SEO
                 </button>
               </nav>
             )}
@@ -2265,7 +3189,27 @@ export default function App() {
                 isRunning={isOrchestrating}
                 runSummary={orchestratorSummary}
                 updatedChapterIds={orchestratorUpdatedIds}
+                sessionRepairedIds={sessionRepairedIds}
+                sessionAuditedIds={sessionAuditedIds}
                 retryQueue={orchestratorRetryQueue}
+                conversationMessages={agentMessages}
+                isChatting={isAgentChatting}
+                queueJobs={agentQueueJobs}
+                queueControl={agentQueueControl}
+                cronSecretConfigured={cronSecretConfigured}
+                isProcessingBatch={isProcessingQueueBatch}
+                isSyncingQueue={isSyncingQueue}
+                onSendChat={handleSendAgentChat}
+                onQuickAction={handleAgentQuickAction}
+                onClearConversation={handleClearAgentConversation}
+                onPauseQueue={handlePauseBackgroundQueue}
+                onResumeQueue={handleResumeBackgroundQueue}
+                onProcessOneBatch={handleProcessOneBackgroundBatch}
+                onEnqueueBelow100={handleEnqueueBelow100}
+                onEnqueueChapter={handleEnqueueSingleChapter}
+                onRefreshAndRecoverQueue={handleSyncAndRecoverQueue}
+                onRemoveQueueJob={handleRemoveBackgroundQueueJob}
+                onClearDoneQueueJobs={handleClearDoneQueueJobs}
                 onRunCommand={handleRunOrchestratorCommand}
                 onStopCommand={handleStopOrchestratorCommand}
                 onToggleCrossProviderFailover={() =>
@@ -2280,10 +3224,7 @@ export default function App() {
                   handleSelectPost(postId);
                   setCmsTab('editor');
                 }}
-                onOpenChapterQa={(postId) => {
-                  handleSelectPost(postId);
-                  setCmsTab('qa');
-                }}
+                onOpenChapterQa={handleOpenChapterQa}
                 onOpenKeySettings={() => setCmsTab('settings')}
               />
             )}

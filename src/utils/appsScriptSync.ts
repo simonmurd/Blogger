@@ -214,6 +214,12 @@ export function normalizeLoadedCmsPost(raw: unknown): ErlanggaCmsPost | null {
           };
         })
       : [],
+    ...(typeof r.last_audit_score === 'number' && Number.isFinite(r.last_audit_score)
+      ? { last_audit_score: r.last_audit_score }
+      : {}),
+    ...(r.last_audit_report && typeof r.last_audit_report === 'object'
+      ? { last_audit_report: r.last_audit_report as ErlanggaCmsPost['last_audit_report'] }
+      : {}),
   };
 }
 
