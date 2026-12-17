@@ -1,4 +1,5 @@
 import type { ErlanggaCmsPost } from '../types/erlanggaCms';
+import { authorizedFetch } from '../firebase/firebaseClient';
 import { renderToBloggerHTML } from './erlanggaHtmlRenderer';
 
 export const BLOGGER_OAUTH_SCOPE = 'https://www.googleapis.com/auth/blogger';
@@ -159,8 +160,13 @@ export async function publishOrUpdateBloggerPost(params: {
   }
 
   const renderedHtml = renderToBloggerHTML(params.postData);
+  const isNewFromLegacy =
+    params.postData.meta.edition_mode === 'new_from_legacy' ||
+    params.postData.meta.nomor_bab === 'Edisi Baru';
   const fullTitle =
-    params.preserveLegacyMetadata || params.postData.meta.nomor_bab === 'Artikel Pro'
+    params.preserveLegacyMetadata ||
+    params.postData.meta.nomor_bab === 'Artikel Pro' ||
+    isNewFromLegacy
       ? String(params.postData.meta.judul_bab || '').trim()
       : `${params.postData.meta.nomor_bab ? `${params.postData.meta.nomor_bab} — ` : ''}${params.postData.meta.judul_bab}`.trim();
   const existingPostId = String(params.postData.blogger_post_id || '').trim();
@@ -315,20 +321,27 @@ export async function fetchBloggerXmlFeed(params: {
   blogUrl?: string;
   startIndex?: number;
   maxResults?: number;
+  fetchAll?: boolean;
 }) {
-  const resp = await fetch('/api/blogger/fetch-xml-feed', {
+  const resp = await authorizedFetch('/api/blogger/fetch-xml-feed', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       blogUrl: params.blogUrl || 'https://www.simonmurd.com',
       startIndex: params.startIndex || 1,
-      maxResults: params.maxResults || 10,
+      maxResults: params.maxResults || 500,
+      fetchAll: params.fetchAll !== false,
     }),
   });
   const data = (await resp.json().catch(() => ({}))) as {
     ok?: boolean;
     blogTitle?: string;
     totalResults?: number;
+    fetchedCount?: number;
+    legacyBelow100Count?: number;
+    preAiCount?: number;
+    pagesFetched?: number;
+    yearBreakdown?: Array<{ year: string; count: number }>;
     startIndex?: number;
     items?: Array<{
       bloggerPostId: string;
@@ -341,16 +354,33 @@ export async function fetchBloggerXmlFeed(params: {
       sourceKind: 'xml_feed';
       report: import('../types/erlanggaCms').ProBloggerAuditReport;
       aiAudited: boolean;
+      publishedYear?: string;
+      isPreAiLegacy?: boolean;
     }>;
     error?: string;
   };
   if (!resp.ok || !Array.isArray(data.items)) {
     throw new Error(data.error || `Gagal menarik XML feed Blogger (HTTP ${resp.status}).`);
   }
-  return {
+  const summary: import('../types/erlanggaCms').BloggerArchiveFeedSummary = {
     blogTitle: data.blogTitle || 'simonmurd.com',
     totalResults: Number(data.totalResults || data.items.length),
+    fetchedCount: Number(data.fetchedCount || data.items.length),
+    legacyBelow100Count: Number(
+      data.legacyBelow100Count ??
+        data.items.filter((it) => (it.report?.publicationScore ?? 0) < 100).length
+    ),
+    preAiCount: Number(
+      data.preAiCount ?? data.items.filter((it) => it.isPreAiLegacy).length
+    ),
+    pagesFetched: Number(data.pagesFetched || 1),
+    yearBreakdown: Array.isArray(data.yearBreakdown) ? data.yearBreakdown : [],
+  };
+  return {
+    blogTitle: summary.blogTitle,
+    totalResults: summary.totalResults,
     startIndex: Number(data.startIndex || 1),
+    summary,
     items: data.items,
   };
 }

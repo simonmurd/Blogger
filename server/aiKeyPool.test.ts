@@ -164,9 +164,53 @@ test('buildFaseFCatalogPlan maps missing Fase F chapters per book, targets Bab 9
   assert.equal(explicitBab9.tasks.length, 1);
   assert.equal(explicitBab9.tasks[0].catalogId, 'fase-f-b3-bab-9');
 
-  const fullBatch = buildFaseFCatalogPlan('Lengkapi semua sisa bab Fase F dari Buku 1 sampai 5', []);
-  assert.ok(fullBatch);
-  assert.equal(fullBatch.tasks.length, 45);
+  const fullBatchBuku1To5 = buildFaseFCatalogPlan('Lengkapi semua sisa bab Fase F dari Buku 1 sampai 5', []);
+  assert.ok(fullBatchBuku1To5);
+  assert.equal(fullBatchBuku1To5.tasks.length, 45);
+
+  const kkaFullBook = buildFaseFCatalogPlan(
+    'Kerjakan seluruh 14 bab Buku KKA Fase F - TKJ melewati 5-Gate Pipeline',
+    []
+  );
+  assert.ok(kkaFullBook);
+  assert.equal(kkaFullBook.tasks.length, 14);
+  assert.equal(kkaFullBook.tasks[0].catalogId, 'fase-f-b6-bab-1');
+  assert.equal(kkaFullBook.tasks[13].catalogId, 'fase-f-b6-bab-14');
+
+  const kkaRange = buildFaseFCatalogPlan('Buatkan Bab 11 sampai 14 Buku 6 KKA Fase F', []);
+  assert.ok(kkaRange);
+  assert.deepEqual(
+    kkaRange.tasks.map((t) => t.catalogId),
+    ['fase-f-b6-bab-11', 'fase-f-b6-bab-12', 'fase-f-b6-bab-13', 'fase-f-b6-bab-14']
+  );
+
+  const fullBatchAll6 = buildFaseFCatalogPlan('Lengkapi semua sisa bab Fase F dari Buku 1 sampai 6', []);
+  assert.ok(fullBatchAll6);
+  assert.equal(fullBatchAll6.tasks.length, 59);
+
+  const dasarTjktBook7 = buildFaseFCatalogPlan(
+    'Kerjakan seluruh 7 bab yang belum dibuat di Buku 7 (Buku Dasar-Dasar TJKT Fase E - Kelas X Kurikulum Merdeka)',
+    []
+  );
+  assert.ok(dasarTjktBook7);
+  assert.equal(dasarTjktBook7.tasks.length, 7);
+  assert.equal(dasarTjktBook7.tasks[0].catalogId, 'fase-e-b7-bab-1');
+  assert.equal(dasarTjktBook7.tasks[6].catalogId, 'fase-e-b7-bab-7');
+
+  const existingKelasXAudit = buildFaseFCatalogPlan(
+    'Audit semua bab kelas X yang skornya di bawah 90',
+    []
+  );
+  assert.equal(existingKelasXAudit, null);
+
+  const kkaUmumBook8 = buildFaseFCatalogPlan(
+    'Kerjakan seluruh 6 bab yang belum dibuat di Buku 8 (Buku KKA Fase F - Versi Umum SMA/MA/SMK/MAK)',
+    []
+  );
+  assert.ok(kkaUmumBook8);
+  assert.equal(kkaUmumBook8.tasks.length, 6);
+  assert.equal(kkaUmumBook8.tasks[0].catalogId, 'fase-f-b8-bab-1');
+  assert.equal(kkaUmumBook8.tasks[5].catalogId, 'fase-f-b8-bab-6');
 });
 
 test('AiKeyPoolManager.getWorkforceRosterSnapshot computes hadir/cooldown/offline counts and assigns 4 divisions with cross-model auditor', () => {

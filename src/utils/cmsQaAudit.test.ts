@@ -352,6 +352,7 @@ test('scanChaptersBelow100 classifies perfect 100/100 chapters separately from <
   const unauditedPost = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
   unauditedPost.id = 'post-unaudited-61';
   unauditedPost.meta.nomor_bab = 'Bab 4';
+  unauditedPost.ulangan_akhir.pilihan_ganda = unauditedPost.ulangan_akhir.pilihan_ganda.slice(0, 8);
   delete unauditedPost.last_audit_score;
 
   const summary = scanChaptersBelow100(
@@ -519,6 +520,7 @@ test('supports 3-5 flexible sub-babs without penalty, resolves book/class labels
 test('hasChapterAuditEvidence and scanChaptersBelow100 distinguish Tuntas 100, Sudah Diperbaiki Sesi Ini, Sudah Diaudit (<100), and Belum Diaudit accurately', () => {
   const baseUnaudited = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
   baseUnaudited.id = 'post-truly-unaudited';
+  baseUnaudited.ulangan_akhir.pilihan_ganda = baseUnaudited.ulangan_akhir.pilihan_ganda.slice(0, 8);
   delete baseUnaudited.last_audit_score;
   delete baseUnaudited.last_audit_report;
   baseUnaudited.catatan_audit_ai = [];
@@ -550,6 +552,7 @@ test('hasChapterAuditEvidence and scanChaptersBelow100 distinguish Tuntas 100, S
 
   const auditedViaSessionOnly = structuredClone(INITIAL_ERLANGGA_POSTS[0]);
   auditedViaSessionOnly.id = 'post-audited-session-only';
+  auditedViaSessionOnly.ulangan_akhir.pilihan_ganda = auditedViaSessionOnly.ulangan_akhir.pilihan_ganda.slice(0, 8);
   delete auditedViaSessionOnly.last_audit_score;
   delete auditedViaSessionOnly.last_audit_report;
   auditedViaSessionOnly.catatan_audit_ai = [];

@@ -15,14 +15,20 @@ import { runMultiAgentOrchestration } from './server/agentOrchestrator.ts';
 import { runKepalaAgenConversation } from './server/agentChatRouter.ts';
 import {
   buildBelow100QueuePayloads,
+  buildDasarTjktFaseEQueuePayloads,
+  buildKkaFaseFQueuePayloads,
+  buildKkaUmumFaseFQueuePayloads,
   sharedBackgroundQueueEngine,
 } from './server/agentQueueEngine.ts';
 import { verifyOwnerOrCronRequest } from './server/ownerRouteAuth.ts';
 import { generateCompleteFaseFChapter } from './server/faseFGenerator.ts';
 import {
+  buildNewPostIdFromLegacy,
   runFiveGateErlanggaPipeline,
   type FiveGateLegacySource,
+  type LegacyEditionOutputMode,
 } from './server/fiveGatePipeline.ts';
+import { fetchAllBloggerXmlFeedPages } from './server/bloggerXmlArchive.ts';
 import { sanitizeTheorySvg } from './src/utils/svgSanitizer.ts';
 import {
   stripHtmlToTheoryText,
@@ -873,13 +879,34 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     const slots = sharedAiKeyPool.getStatusSnapshot();
+    const queueSnap = sharedBackgroundQueueEngine.getStateSnapshot();
     res.json({
       ok: true,
       geminiConfigured: sharedAiKeyPool.hasAnyConfiguredKey('gemini'),
       openaiConfigured: sharedAiKeyPool.hasAnyConfiguredKey('openai'),
       claudeConfigured: sharedAiKeyPool.hasAnyConfiguredKey('claude'),
       configuredKeyCount: slots.filter((s) => s.configuredOnServer).length,
+      backgroundQueueActive: !queueSnap.control.isPaused,
+      adaptivePacingMode: queueSnap.control.pacingMode || 'normal',
     });
+  });
+
+  // Centralized Owner-Only Gate for all private /api/* routes.
+  // Public Blogger widget endpoints (/api/public/auto-svg*) remain CORS-allowlisted.
+  // Headless cron endpoints (/api/agent/queue/status & /api/agent/queue/process-batch) accept Owner ID Token OR AGENT_QUEUE_SECRET.
+  app.use('/api', async (req, res, next) => {
+    if (req.path === '/health' || req.path.startsWith('/public/auto-svg')) {
+      next();
+      return;
+    }
+    const allowCronSecret =
+      req.path === '/agent/queue/status' || req.path === '/agent/queue/process-batch';
+    const authCheck = await verifyOwnerOrCronRequest(req, { allowCronSecret });
+    if (!authCheck.ok) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    next();
   });
 
   app.get('/api/ai/keys/status', (req, res) => {
@@ -1010,6 +1037,12 @@ async function startServer() {
     const legacyPosts = Array.isArray(body.legacyPosts)
       ? (body.legacyPosts as FiveGateLegacySource[]).slice(0, 20)
       : [];
+    const rawLegacyOutputMode = typeof body.legacyOutputMode === 'string' ? body.legacyOutputMode : '';
+    const legacyOutputMode: LegacyEditionOutputMode | undefined =
+      rawLegacyOutputMode === 'new_post_from_archive' ||
+      rawLegacyOutputMode === 'update_legacy_post'
+        ? rawLegacyOutputMode
+        : undefined;
     const targetChapterIds = Array.isArray(body.targetChapterIds)
       ? body.targetChapterIds.map(String).filter(Boolean).slice(0, 60)
       : undefined;
@@ -1033,7 +1066,7 @@ async function startServer() {
       posts.length === 0 &&
       legacyPosts.length === 0 &&
       !autoPilot &&
-      !/\b(fase\s*f|buku\s*[1-5]|45\s*bab|kerangka\s*kurikulum)\b/i.test(command)
+      !/\b(fase\s*f|buku\s*[1-6]|45\s*bab|59\s*bab|14\s*bab|kka|kerangka\s*kurikulum)\b/i.test(command)
     ) {
       res.status(400).json({ error: 'Daftar bab CMS tidak boleh kosong.' });
       return;
@@ -1063,6 +1096,7 @@ async function startServer() {
         activePostId,
         autoPilot,
         legacyPosts,
+        legacyOutputMode,
         targetChapterIds,
         scanMode,
         disabledSlots: disabledSet,
@@ -1101,7 +1135,7 @@ async function startServer() {
 
     const posts = Array.isArray(body.posts) ? (body.posts as ErlanggaCmsPost[]).slice(0, 120) : [];
     const history = Array.isArray(body.history)
-      ? (body.history as Array<{ role?: string; content?: string; intent?: string }>)
+      ? (body.history as Array<{ role?: string; content?: string; intent?: string; speakerRole?: string }>)
           .slice(-12)
           .map((m) => ({
             role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
@@ -1111,8 +1145,10 @@ async function startServer() {
             m.intent === 'system_summary'
               ? m.intent
               : 'chat_analysis') as 'chat_analysis' | 'execute_command' | 'queue_action' | 'system_summary',
+            speakerRole: typeof m.speakerRole === 'string' ? (m.speakerRole as any) : undefined,
           }))
       : [];
+    const targetRole = typeof body.targetRole === 'string' ? (body.targetRole as any) : 'all_redaksi';
     const disabledSet = new Set(
       Array.isArray(body.disabledKeySlots) ? body.disabledKeySlots.map(String) : []
     );
@@ -1123,17 +1159,32 @@ async function startServer() {
     const sessionAuditedIds = Array.isArray(body.sessionAuditedIds)
       ? body.sessionAuditedIds.map(String).slice(0, 120)
       : [];
+    const clientHandoffs = Array.isArray(body.recentHandoffs)
+      ? (body.recentHandoffs as any[]).slice(0, 20)
+      : [];
+    const clientDivisionProgress = Array.isArray(body.divisionProgress)
+      ? (body.divisionProgress as any[]).slice(0, 6)
+      : [];
 
     try {
       const queueSnap = sharedBackgroundQueueEngine.getStateSnapshot();
       const workforce = sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSet);
+      const mergedHandoffs =
+        clientHandoffs.length > 0 ? clientHandoffs : queueSnap.recentHandoffs || [];
+      const mergedDivisionProgress =
+        clientDivisionProgress.length > 0
+          ? clientDivisionProgress
+          : queueSnap.divisionProgress || [];
       const response = await runKepalaAgenConversation({
         message,
+        targetRole,
         history,
         posts,
         workforce,
         queueJobs: queueSnap.jobs,
         queueControl: queueSnap.control,
+        recentHandoffs: mergedHandoffs,
+        divisionProgress: mergedDivisionProgress,
         disabledSlots: disabledSet,
         allowCrossProviderFailover,
         sessionRepairedIds,
@@ -1219,6 +1270,12 @@ async function startServer() {
     const jobInputs =
       mode === 'below_100'
         ? buildBelow100QueuePayloads(posts)
+        : mode === 'kka_fase_f'
+        ? buildKkaFaseFQueuePayloads(posts)
+        : mode === 'dasar_tjkt_fase_e'
+        ? buildDasarTjktFaseEQueuePayloads(posts)
+        : mode === 'kka_umum_fase_f'
+        ? buildKkaUmumFaseFQueuePayloads(posts)
         : Array.isArray(body.jobs)
         ? (body.jobs as any[]).slice(0, 60)
         : [];
@@ -1296,8 +1353,9 @@ async function startServer() {
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const batchSize =
       typeof body.batchSize === 'number' && Number.isFinite(body.batchSize)
-        ? Math.max(1, Math.min(3, Math.trunc(body.batchSize)))
-        : 1;
+        ? Math.max(1, Math.min(2, Math.trunc(body.batchSize)))
+        : undefined;
+    const forceRun = authCheck.mode === 'firebase_owner' && Boolean(body.forceRun);
     const latestPosts = Array.isArray(body.posts)
       ? (body.posts as ErlanggaCmsPost[]).slice(0, 120)
       : undefined;
@@ -1318,6 +1376,7 @@ async function startServer() {
       const result = await sharedBackgroundQueueEngine.processNextBatch({
         triggerSource,
         batchSize,
+        forceRun,
         svgSystemInstruction: SYSTEM_INSTRUCTION,
         scopeSvgDefsIds,
         latestPosts,
@@ -3274,6 +3333,9 @@ async function startServer() {
 
     const inferredMapel = inferTheoryCategory(title, labels, stripHtmlToTheoryText(contentHtml));
     const allowCrossProviderFailover = body.allowCrossProviderFailover !== false;
+    const rawOutputMode = sanitizePromptText(body.outputMode, 40);
+    const outputMode: LegacyEditionOutputMode =
+      rawOutputMode === 'new_post_from_archive' ? 'new_post_from_archive' : 'update_legacy_post';
     const preferredProviderRaw = sanitizePromptText(body.preferredProvider, 20);
     const preferredProvider =
       preferredProviderRaw === 'gemini' ||
@@ -3292,13 +3354,20 @@ async function startServer() {
 
     try {
       const result = await runFiveGateErlanggaPipeline({
-        id: `blogger-${bloggerPostId}`,
-        bookTitle: 'Artikel Pro Simonmurd',
-        nomorBab: 'Artikel Pro',
+        id:
+          outputMode === 'new_post_from_archive'
+            ? buildNewPostIdFromLegacy(title, bloggerPostId)
+            : `blogger-${bloggerPostId}`,
+        bookTitle:
+          outputMode === 'new_post_from_archive'
+            ? 'Edisi Baru dari Arsip Simonmurd'
+            : 'Artikel Pro Simonmurd',
+        nomorBab: outputMode === 'new_post_from_archive' ? 'Edisi Baru' : 'Artikel Pro',
         title,
         mapel: inferredMapel,
         labels: labels.length > 0 ? labels : ['TJKT', 'Kurikulum Merdeka'],
         legacySource,
+        outputMode,
         includeHeroSvg: true,
         preferredProvider,
         allowCrossProviderFailover,
@@ -3318,6 +3387,7 @@ async function startServer() {
 
       res.json({
         ok: true,
+        outputMode,
         post: result.post,
         fiveGateQc: result.fiveGateQc,
         legacySnapshot: result.legacySnapshot,
@@ -3341,8 +3411,9 @@ async function startServer() {
   app.post('/api/blogger/fetch-xml-feed', async (req, res) => {
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const rawBlogUrl = sanitizePromptText(body.blogUrl, 300) || 'https://www.simonmurd.com';
-    const startIndex = Math.max(1, Math.min(500, Number(body.startIndex) || 1));
-    const maxResults = Math.max(1, Math.min(25, Number(body.maxResults) || 10));
+    const startIndex = Math.max(1, Math.min(5000, Number(body.startIndex) || 1));
+    const maxResults = Math.max(1, Math.min(500, Number(body.maxResults) || 500));
+    const fetchAll = body.fetchAll !== false;
 
     try {
       const validated = validateBloggerPostUrl(rawBlogUrl);
@@ -3354,89 +3425,25 @@ async function startServer() {
         return;
       }
 
-      const feedUrl = `${validated.origin}/feeds/posts/default?alt=json&start-index=${startIndex}&max-results=${maxResults}`;
-      const upstream = await fetch(feedUrl, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(15000),
-        headers: {
-          'User-Agent': 'Simonmurd-Blogger-Studio/4.0 (+https://www.simonmurd.com)',
-          Accept: 'application/json, application/atom+xml, text/xml;q=0.9',
-        },
-      });
-
-      if (!upstream.ok) {
-        res.status(502).json({
-          error: `Gagal menarik XML/Atom feed dari ${validated.hostname} (HTTP ${upstream.status}). Pastikan feed publik Blogger diaktifkan.`,
-        });
-        return;
-      }
-
-      const data = (await upstream.json().catch(() => null)) as {
-        feed?: {
-          title?: { $t?: string };
-          openSearch$totalResults?: { $t?: string };
-          entry?: Array<{
-            id?: { $t?: string };
-            title?: { $t?: string };
-            published?: { $t?: string };
-            updated?: { $t?: string };
-            content?: { $t?: string };
-            summary?: { $t?: string };
-            category?: Array<{ term?: string }>;
-            link?: Array<{ rel?: string; href?: string }>;
-          }>;
-        };
-      } | null;
-
-      if (!data?.feed) {
-        res.status(502).json({
-          error: 'Respons feed Blogger tidak valid atau kosong.',
-        });
-        return;
-      }
-
-      const entries = Array.isArray(data.feed.entry) ? data.feed.entry : [];
-      const items = entries.map((entry, idx) => {
-        const rawIdStr = String(entry.id?.$t || '');
-        const postIdMatch = rawIdStr.match(/post-(\d+)/i);
-        const bloggerPostId = postIdMatch ? postIdMatch[1] : `xml-${startIndex + idx}`;
-        const title = String(entry.title?.$t || 'Postingan Tanpa Judul').trim();
-        const alternateLink = (entry.link || []).find((l) => l.rel === 'alternate')?.href || '';
-        const labels = Array.isArray(entry.category)
-          ? entry.category.map((c) => String(c.term || '').trim()).filter(Boolean)
-          : [];
-        const contentHtml = String(entry.content?.$t || entry.summary?.$t || '').trim();
-        const published = String(entry.published?.$t || '');
-        const updated = String(entry.updated?.$t || '');
-        const report = auditRawBloggerPostHtml({
-          id: bloggerPostId,
-          title,
-          url: alternateLink,
-          labels,
-          contentHtml,
-        });
-
-        return {
-          bloggerPostId,
-          title,
-          url: alternateLink,
-          published,
-          updated,
-          labels,
-          contentHtml,
-          sourceKind: 'xml_feed' as const,
-          report,
-          aiAudited: false,
-        };
+      const archiveResult = await fetchAllBloggerXmlFeedPages({
+        validatedOrigin: validated.origin,
+        hostname: validated.hostname,
+        startIndex,
+        maxResults,
+        fetchAll,
       });
 
       res.json({
         ok: true,
-        blogTitle: String(data.feed.title?.$t || validated.hostname),
-        totalResults: Number(data.feed.openSearch$totalResults?.$t || items.length),
-        startIndex,
-        items,
+        blogTitle: archiveResult.summary.blogTitle,
+        totalResults: archiveResult.summary.totalResults,
+        fetchedCount: archiveResult.summary.fetchedCount,
+        legacyBelow100Count: archiveResult.summary.legacyBelow100Count,
+        preAiCount: archiveResult.summary.preAiCount,
+        pagesFetched: archiveResult.summary.pagesFetched,
+        yearBreakdown: archiveResult.summary.yearBreakdown,
+        startIndex: archiveResult.startIndex,
+        items: archiveResult.items,
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal menarik XML feed Blogger.';
@@ -3762,6 +3769,43 @@ async function startServer() {
     setTimeout(() => {
       void sharedAiKeyPool.testAllConfiguredKeys().catch(() => undefined);
     }, 1500);
+
+    // Autonomous in-process adaptive background scheduler (keeps running even when all browser tabs are closed)
+    const schedulerIntervalMs = 90_000;
+    const timer = setInterval(() => {
+      const snap = sharedBackgroundQueueEngine.getStateSnapshot();
+      const queuedCount = snap.jobs.filter((j) => j.status === 'queued').length;
+      if (snap.isProcessingBatch || snap.control.isPaused || queuedCount === 0) {
+        return;
+      }
+      if (snap.control.nextAllowedRunAt) {
+        const nextMs = Date.parse(snap.control.nextAllowedRunAt);
+        if (Number.isFinite(nextMs) && nextMs > Date.now() + 5_000) {
+          return;
+        }
+      }
+      const hasAnyKey =
+        sharedAiKeyPool.hasAnyConfiguredKey('gemini') ||
+        sharedAiKeyPool.hasAnyConfiguredKey('openai') ||
+        sharedAiKeyPool.hasAnyConfiguredKey('claude');
+      if (!hasAnyKey) return;
+
+      void sharedBackgroundQueueEngine
+        .processNextBatch({
+          triggerSource: 'server_adaptive_scheduler',
+          svgSystemInstruction: SYSTEM_INSTRUCTION,
+          scopeSvgDefsIds,
+        })
+        .catch((err) => {
+          console.warn(
+            '[adaptive-scheduler] Putaran latar belakang gagal:',
+            err instanceof Error ? err.message : String(err)
+          );
+        });
+    }, schedulerIntervalMs);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
   });
 }
 

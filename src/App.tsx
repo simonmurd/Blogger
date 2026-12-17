@@ -18,6 +18,7 @@ import { CmsOrchestratorTab } from './components/cms/CmsOrchestratorTab';
 import { LegacyRemasterDiffModal } from './components/cms/LegacyRemasterDiffModal';
 import { OwnerAuthGate } from './components/auth/OwnerAuthGate';
 import {
+  authorizedFetch,
   FIREBASE_APP_CONFIG,
   firebaseAuth,
   getOwnerFirebaseIdToken,
@@ -30,7 +31,10 @@ import {
 import {
   appendAgentConversationToFirestore,
   appendAgentLogToFirestore,
+  appendEditorialHandoffToFirestore,
   clearAgentConversationsFromFirestore,
+  clearEditorialHandoffsFromFirestore,
+  createDefaultDivisionProgressStates,
   deleteAgentQueueJobFromFirestore,
   deleteChapterFromFirestore,
   ensureFirestoreInitialized,
@@ -38,12 +42,15 @@ import {
   saveAgentQueueJobToFirestore,
   saveChapterToFirestore,
   saveCmsSettingsToFirestore,
+  saveDivisionProgressToFirestore,
   subscribeAgentConversations,
   subscribeAgentLogs,
   subscribeAgentQueueControl,
   subscribeAgentQueueJobs,
   subscribeChapters,
   subscribeCmsSettings,
+  subscribeDivisionProgress,
+  subscribeEditorialHandoffs,
   subscribeQuestions,
 } from './firebase/firestoreCmsStore';
 import type {
@@ -54,7 +61,13 @@ import type {
   AgentQueueJob,
   ApiKeySlotMetadata,
   Below100ScanSummary,
+  BloggerArchiveFeedSummary,
   CmsConnectionSettings,
+  DivisionProgressState,
+  EditorialDiagnosticBlock,
+  EditorialDivisionId,
+  EditorialHandoffReport,
+  EditorialReplyBubble,
   ErlanggaAuditNote,
   ErlanggaCmsPost,
   ErlanggaUlanganAkhir,
@@ -97,6 +110,7 @@ import {
   applyBankSoalToPost,
   type GenerateBankSoalPayload,
 } from './utils/bankSoalGenerator';
+import type { DatabaseBulkProgressState } from './utils/databaseFilterHelper';
 import {
   buildCatalogBlueprintSvg,
   buildStarterPostFromCatalogItem,
@@ -208,6 +222,30 @@ export default function App() {
   const [cronSecretConfigured, setCronSecretConfigured] = useState<boolean>(false);
   const [isProcessingQueueBatch, setIsProcessingQueueBatch] = useState<boolean>(false);
   const [isSyncingQueue, setIsSyncingQueue] = useState<boolean>(false);
+  const [editorialHandoffs, setEditorialHandoffs] = useState<EditorialHandoffReport[]>(() => {
+    try {
+      const raw = localStorage.getItem('simonmurd_editorial_handoffs_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.slice(0, 60);
+      }
+    } catch {
+      // ignore local cache read failure
+    }
+    return [];
+  });
+  const [divisionProgress, setDivisionProgress] = useState<DivisionProgressState[]>(() => {
+    try {
+      const raw = localStorage.getItem('simonmurd_division_progress_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length === 5) return parsed;
+      }
+    } catch {
+      // ignore local cache read failure
+    }
+    return createDefaultDivisionProgressStates();
+  });
   const agentSessionIdRef = useRef<string>(`sess-${Date.now().toString(36)}`);
   const initialQueueReconciledUidRef = useRef<string | null>(null);
 
@@ -219,6 +257,8 @@ export default function App() {
 
   // Safe Read-Only Batch Blogger Audit Scanner + Quick Handoffs + 5-Gate & Legacy Remastering
   const [scannedBloggerPosts, setScannedBloggerPosts] = useState<ScannedBloggerPostItem[]>([]);
+  const [bloggerArchiveSummary, setBloggerArchiveSummary] =
+    useState<BloggerArchiveFeedSummary | null>(null);
   const [bloggerBatchNextToken, setBloggerBatchNextToken] = useState<string | undefined>(undefined);
   const [isScanningBloggerBatch, setIsScanningBloggerBatch] = useState<boolean>(false);
   const [isFetchingXmlFeed, setIsFetchingXmlFeed] = useState<boolean>(false);
@@ -256,9 +296,10 @@ export default function App() {
 
   const refreshKeyPoolStatus = useCallback(
     async (disabledList: string[] = settings.disabledKeySlots || []) => {
+      if (!isAuthorizedOwnerUser(firebaseAuth.currentUser)) return null;
       try {
         const qs = disabledList.length > 0 ? `?disabled=${encodeURIComponent(disabledList.join(','))}` : '';
-        const resp = await fetch(`/api/ai/keys/status${qs}`);
+        const resp = await authorizedFetch(`/api/ai/keys/status${qs}`);
         const data = (await resp.json().catch(() => ({}))) as {
           slots?: ApiKeySlotMetadata[];
           workforce?: WorkforceRosterSnapshot;
@@ -282,11 +323,12 @@ export default function App() {
   );
 
   const refreshWorkforceRoster = useCallback(async () => {
+    if (!isAuthorizedOwnerUser(firebaseAuth.currentUser)) return;
     try {
       const disabledList = settings.disabledKeySlots || [];
       const qs =
         disabledList.length > 0 ? `?disabled=${encodeURIComponent(disabledList.join(','))}` : '';
-      const resp = await fetch(`/api/ai/keys/workforce${qs}`);
+      const resp = await authorizedFetch(`/api/ai/keys/workforce${qs}`);
       const data = (await resp.json().catch(() => ({}))) as {
         workforce?: WorkforceRosterSnapshot;
       };
@@ -298,7 +340,7 @@ export default function App() {
     }
   }, [settings.disabledKeySlots]);
 
-  // Check server-side AI key pool & Firestore connection on mount
+  // Check server-side health & Firestore connection on mount
   useEffect(() => {
     let active = true;
     fetch('/api/health')
@@ -309,8 +351,6 @@ export default function App() {
       .catch(() => {
         if (active) setGeminiConfigured(false);
       });
-
-    void refreshKeyPoolStatus();
 
     void testFirestoreConnection().then((probe) => {
       if (!active) return;
@@ -328,6 +368,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Load owner-authenticated AI key pool status once owner signs in
+  useEffect(() => {
+    if (!authUser || !isAuthorizedOwnerUser(authUser)) return;
+    void refreshKeyPoolStatus();
+  }, [authUser, refreshKeyPoolStatus]);
+
   // Firebase Auth & Real-Time Firestore Listeners + Non-Destructive Auto-Migration
   useEffect(() => {
     let unsubChapters: (() => void) | null = null;
@@ -337,6 +383,8 @@ export default function App() {
     let unsubQueueJobs: (() => void) | null = null;
     let unsubQueueControl: (() => void) | null = null;
     let unsubConversations: (() => void) | null = null;
+    let unsubHandoffs: (() => void) | null = null;
+    let unsubDivisionProgress: (() => void) | null = null;
 
     const cleanupSubscriptions = () => {
       unsubChapters?.();
@@ -346,6 +394,8 @@ export default function App() {
       unsubQueueJobs?.();
       unsubQueueControl?.();
       unsubConversations?.();
+      unsubHandoffs?.();
+      unsubDivisionProgress?.();
       unsubChapters = null;
       unsubQuestions = null;
       unsubSettings = null;
@@ -353,6 +403,8 @@ export default function App() {
       unsubQueueJobs = null;
       unsubQueueControl = null;
       unsubConversations = null;
+      unsubHandoffs = null;
+      unsubDivisionProgress = null;
     };
 
     void resolveGoogleRedirectResult().catch((err: unknown) => {
@@ -469,6 +521,25 @@ export default function App() {
 
         unsubConversations = subscribeAgentConversations(user.uid, (msgs) => {
           setAgentMessages(msgs);
+        });
+
+        unsubHandoffs = subscribeEditorialHandoffs(user.uid, (items) => {
+          setEditorialHandoffs(items);
+          try {
+            localStorage.setItem('simonmurd_editorial_handoffs_v1', JSON.stringify(items.slice(0, 60)));
+          } catch {
+            // ignore quota error
+          }
+        });
+
+        unsubDivisionProgress = subscribeDivisionProgress(user.uid, (states) => {
+          if (!states || states.length === 0) return;
+          setDivisionProgress(states);
+          try {
+            localStorage.setItem('simonmurd_division_progress_v1', JSON.stringify(states));
+          } catch {
+            // ignore quota error
+          }
         });
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Gagal menghubungkan ke Firebase Firestore.';
@@ -775,7 +846,7 @@ export default function App() {
       item: FaseFCatalogChapter,
       options?: { openInEditor?: boolean }
     ): Promise<ErlanggaCmsPost> => {
-      const resp = await fetch('/api/cms/generate-chapter', {
+      const resp = await authorizedFetch('/api/cms/generate-chapter', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -833,7 +904,7 @@ export default function App() {
 
   const handleImportFromBloggerUrl = useCallback(
     async (url: string) => {
-      const fetchResp = await fetch('/api/svg-theory/fetch-url', {
+      const fetchResp = await authorizedFetch('/api/svg-theory/fetch-url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url }),
@@ -849,7 +920,7 @@ export default function App() {
         throw new Error(fetched.error || `Gagal mengambil URL artikel (HTTP ${fetchResp.status}).`);
       }
 
-      const structResp = await fetch('/api/cms/structure-from-raw', {
+      const structResp = await authorizedFetch('/api/cms/structure-from-raw', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -967,6 +1038,190 @@ export default function App() {
     [bloggerAccessToken, handleSavePost, settings.bloggerBlogId, showToast]
   );
 
+  // Bulk Publish / In-Place Update selected group of chapters to Blogger API v3 + Firestore sync
+  const handleBulkPublishToBlogger = useCallback(
+    async (
+      targetPosts: ErlanggaCmsPost[],
+      onProgress?: (state: DatabaseBulkProgressState) => void
+    ): Promise<DatabaseBulkProgressState> => {
+      if (targetPosts.length === 0) {
+        return {
+          kind: 'publish',
+          running: false,
+          total: 0,
+          completed: 0,
+          succeeded: 0,
+          failed: 0,
+          publishedNewCount: 0,
+          updatedInPlaceCount: 0,
+          syncedToFirestore: false,
+          errors: [],
+          finishedAtIso: new Date().toISOString(),
+        };
+      }
+
+      if (!settings.bloggerBlogId.trim()) {
+        setCmsTab('settings');
+        showToast('error', 'Isi Blogger Blog ID terlebih dahulu pada tab Bank Soal & Koneksi.');
+        const aborted: DatabaseBulkProgressState = {
+          kind: 'publish',
+          running: false,
+          total: targetPosts.length,
+          completed: 0,
+          succeeded: 0,
+          failed: targetPosts.length,
+          publishedNewCount: 0,
+          updatedInPlaceCount: 0,
+          syncedToFirestore: false,
+          errors: [
+            {
+              chapterId: 'config',
+              title: 'Konfigurasi Blogger',
+              message: 'Blogger Blog ID belum diisi pada tab Bank Soal & Koneksi.',
+            },
+          ],
+          finishedAtIso: new Date().toISOString(),
+        };
+        onProgress?.(aborted);
+        return aborted;
+      }
+
+      if (!bloggerAccessToken) {
+        setCmsTab('settings');
+        showToast(
+          'error',
+          'Silakan klik "Masuk Google Blogger" pada tab Bank Soal & Koneksi sebelum menerbitkan kelompok.'
+        );
+        const aborted: DatabaseBulkProgressState = {
+          kind: 'publish',
+          running: false,
+          total: targetPosts.length,
+          completed: 0,
+          succeeded: 0,
+          failed: targetPosts.length,
+          publishedNewCount: 0,
+          updatedInPlaceCount: 0,
+          syncedToFirestore: false,
+          errors: [
+            {
+              chapterId: 'oauth',
+              title: 'Sesi Google Blogger',
+              message: 'Token OAuth Google Blogger belum aktif. Silakan hubungkan di tab Pengaturan.',
+            },
+          ],
+          finishedAtIso: new Date().toISOString(),
+        };
+        onProgress?.(aborted);
+        return aborted;
+      }
+
+      setIsPublishingBlogger(true);
+      const isFirestoreSynced = firebaseStatus.activeSource === 'firestore';
+      let completed = 0;
+      let succeeded = 0;
+      let failed = 0;
+      let publishedNewCount = 0;
+      let updatedInPlaceCount = 0;
+      const errors: Array<{ chapterId: string; title: string; message: string }> = [];
+
+      try {
+        for (let i = 0; i < targetPosts.length; i += 1) {
+          const item = targetPosts[i];
+          const labelTitle = `${item.meta.nomor_bab} — ${item.meta.judul_bab}`;
+          onProgress?.({
+            kind: 'publish',
+            running: true,
+            total: targetPosts.length,
+            completed,
+            succeeded,
+            failed,
+            publishedNewCount,
+            updatedInPlaceCount,
+            currentTitle: labelTitle,
+            syncedToFirestore: isFirestoreSynced,
+            errors: [...errors],
+          });
+
+          try {
+            const res = await publishOrUpdateBloggerPost({
+              blogId: settings.bloggerBlogId,
+              accessToken: bloggerAccessToken,
+              postData: item,
+            });
+            const syncedPost: ErlanggaCmsPost = {
+              ...item,
+              blogger_post_id: res.id,
+              blogger_url: res.url || item.blogger_url,
+              status: 'published',
+              updated_at: res.updated,
+            };
+            await handleSavePost(syncedPost);
+            succeeded += 1;
+            if (res.mode === 'updated') {
+              updatedInPlaceCount += 1;
+            } else {
+              publishedNewCount += 1;
+            }
+          } catch (err: unknown) {
+            failed += 1;
+            const msg = err instanceof Error ? err.message : 'Gagal sinkronisasi ke Blogger API v3.';
+            errors.push({ chapterId: item.id, title: labelTitle, message: msg });
+          }
+
+          completed += 1;
+          onProgress?.({
+            kind: 'publish',
+            running: i < targetPosts.length - 1,
+            total: targetPosts.length,
+            completed,
+            succeeded,
+            failed,
+            publishedNewCount,
+            updatedInPlaceCount,
+            currentTitle: labelTitle,
+            syncedToFirestore: isFirestoreSynced,
+            errors: [...errors],
+          });
+
+          if (i < targetPosts.length - 1) {
+            await new Promise((resolve) => window.setTimeout(resolve, 450));
+          }
+        }
+
+        const finalState: DatabaseBulkProgressState = {
+          kind: 'publish',
+          running: false,
+          total: targetPosts.length,
+          completed,
+          succeeded,
+          failed,
+          publishedNewCount,
+          updatedInPlaceCount,
+          syncedToFirestore: isFirestoreSynced,
+          errors,
+          finishedAtIso: new Date().toISOString(),
+        };
+        onProgress?.(finalState);
+
+        if (failed === 0) {
+          showToast(
+            'success',
+            `Upload kelompok tuntas: ${publishedNewCount} Publish Baru & ${updatedInPlaceCount} Update In-Place ke Blogger${isFirestoreSynced ? ' + tersinkron ke Firestore' : ''}.`
+          );
+        } else {
+          showToast(
+            'error',
+            `Upload kelompok selesai sebagian: ${succeeded}/${targetPosts.length} berhasil, ${failed} gagal.`
+          );
+        }
+        return finalState;
+      } finally {
+        setIsPublishingBlogger(false);
+      }
+    },
+    [bloggerAccessToken, firebaseStatus.activeSource, handleSavePost, settings.bloggerBlogId, showToast]
+  );
+
   // Read-only paginated Blogger batch scanner (5 articles/page)
   const handleScanBloggerBatch = useCallback(
     async (loadNextPage: boolean) => {
@@ -1037,7 +1292,8 @@ export default function App() {
         const result = await fetchBloggerXmlFeed({
           blogUrl,
           startIndex: startIdx,
-          maxResults: 10,
+          maxResults: 500,
+          fetchAll: !loadNextPage,
         });
         setScannedBloggerPosts((prev) =>
           loadNextPage
@@ -1049,10 +1305,13 @@ export default function App() {
               ]
             : result.items
         );
-        setXmlFeedNextIndex(startIdx + Math.max(1, result.items.length));
+        setBloggerArchiveSummary(result.summary);
+        setXmlFeedNextIndex(
+          result.summary.nextStartIndex || startIdx + Math.max(1, result.items.length)
+        );
         showToast(
           'success',
-          `${result.items.length} postingan lama berhasil ditarik dari XML feed ${result.blogTitle || blogUrl}.`
+          `Arsip ${result.blogTitle || blogUrl}: ${result.summary.fetchedCount} dari ${result.summary.totalResults} postingan berhasil ditarik (${result.summary.legacyBelow100Count} berskor < 100 · ${result.summary.pagesFetched} halaman feed).`
         );
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Gagal menarik XML feed Blogger.';
@@ -1069,7 +1328,7 @@ export default function App() {
     async (targetPost: ErlanggaCmsPost) => {
       setIsRunningFiveGate(true);
       try {
-        const resp = await fetch('/api/cms/five-gate-produce', {
+        const resp = await authorizedFetch('/api/cms/five-gate-produce', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1121,7 +1380,7 @@ export default function App() {
     async (params: { title: string; mapel: string; rawMaterial: string }) => {
       setIsProducingFiveGate(true);
       try {
-        const resp = await fetch('/api/cms/five-gate-produce', {
+        const resp = await authorizedFetch('/api/cms/five-gate-produce', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1159,10 +1418,13 @@ export default function App() {
   );
 
   const handleRemasterLegacyPost = useCallback(
-    async (item: ScannedBloggerPostItem) => {
+    async (
+      item: ScannedBloggerPostItem,
+      outputMode: 'new_post_from_archive' | 'update_legacy_post' = 'new_post_from_archive'
+    ) => {
       setRemasteringLegacyId(item.bloggerPostId);
       try {
-        const resp = await fetch('/api/cms/remaster-legacy', {
+        const resp = await authorizedFetch('/api/cms/remaster-legacy', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1175,6 +1437,7 @@ export default function App() {
               contentHtml: item.contentHtml,
               originalScore: item.report.publicationScore,
             },
+            outputMode,
             disabledKeySlots: settings.disabledKeySlots || [],
             allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
           }),
@@ -1186,7 +1449,7 @@ export default function App() {
           error?: string;
         };
         if (!resp.ok || !data.post) {
-          throw new Error(data.error || `Gagal memodernisasi postingan Blogger (HTTP ${resp.status}).`);
+          throw new Error(data.error || `Gagal memproduksi artikel dari arsip Blogger (HTTP ${resp.status}).`);
         }
         const normalized = normalizeLoadedCmsPost(data.post) || data.post;
         await handleSavePost(normalized);
@@ -1202,14 +1465,17 @@ export default function App() {
         }
         if (data.workforce) setWorkforceRoster(data.workforce);
         setDiffModalPostId(normalized.id);
+        const finalScore = data.fiveGateQc?.totalScore ?? normalized.last_audit_score ?? 0;
         showToast(
           'success',
-          `Modernisasi selesai: skor naik ke ${data.fiveGateQc?.totalScore ?? normalized.last_audit_score ?? 0}/100 dengan permalink & tanggal asli tetap terjaga.`
+          outputMode === 'new_post_from_archive'
+            ? `Draft postingan baru selesai diproduksi (skor ${finalScore}/100). Artikel lama di Blogger tetap utuh & tidak diubah.`
+            : `Modernisasi selesai: skor naik ke ${finalScore}/100 dengan permalink & tanggal asli tetap terjaga.`
         );
       } catch (err: unknown) {
         showToast(
           'error',
-          err instanceof Error ? err.message : 'Gagal memodernisasi postingan Blogger.'
+          err instanceof Error ? err.message : 'Gagal memproses arsip postingan Blogger.'
         );
       } finally {
         setRemasteringLegacyId(null);
@@ -1225,6 +1491,20 @@ export default function App() {
     ]
   );
 
+  const handleCreateNewPostFromLegacy = useCallback(
+    async (item: ScannedBloggerPostItem) => {
+      await handleRemasterLegacyPost(item, 'new_post_from_archive');
+    },
+    [handleRemasterLegacyPost]
+  );
+
+  const handleRemasterLegacyInPlace = useCallback(
+    async (item: ScannedBloggerPostItem) => {
+      await handleRemasterLegacyPost(item, 'update_legacy_post');
+    },
+    [handleRemasterLegacyPost]
+  );
+
   // Server QA Audit (Structured CMS Post)
   const handleRunAuditQa = useCallback(
     async (
@@ -1236,7 +1516,7 @@ export default function App() {
       report?: ProBloggerAuditReport;
       auditNotes: ErlanggaAuditNote[];
     }> => {
-      const resp = await fetch('/api/cms/audit-qa', {
+      const resp = await authorizedFetch('/api/cms/audit-qa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ postData }),
@@ -1263,12 +1543,115 @@ export default function App() {
     []
   );
 
+  // Bulk QA Audit for selected group of chapters (saves score & report to Firestore)
+  const handleBulkAuditQa = useCallback(
+    async (
+      targetPosts: ErlanggaCmsPost[],
+      onProgress?: (state: DatabaseBulkProgressState) => void
+    ): Promise<DatabaseBulkProgressState> => {
+      if (targetPosts.length === 0) {
+        return {
+          kind: 'audit',
+          running: false,
+          total: 0,
+          completed: 0,
+          succeeded: 0,
+          failed: 0,
+          syncedToFirestore: false,
+          errors: [],
+          finishedAtIso: new Date().toISOString(),
+        };
+      }
+
+      const isFirestoreSynced = firebaseStatus.activeSource === 'firestore';
+      let completed = 0;
+      let succeeded = 0;
+      let failed = 0;
+      const errors: Array<{ chapterId: string; title: string; message: string }> = [];
+
+      for (let i = 0; i < targetPosts.length; i += 1) {
+        const item = targetPosts[i];
+        const labelTitle = `${item.meta.nomor_bab} — ${item.meta.judul_bab}`;
+        onProgress?.({
+          kind: 'audit',
+          running: true,
+          total: targetPosts.length,
+          completed,
+          succeeded,
+          failed,
+          currentTitle: labelTitle,
+          syncedToFirestore: isFirestoreSynced,
+          errors: [...errors],
+        });
+
+        try {
+          const auditRes = await handleRunAuditQa(item);
+          const resolvedReport = auditRes.report || buildProBloggerAuditReport(item);
+          const auditedPost: ErlanggaCmsPost = {
+            ...item,
+            catatan_audit_ai: auditRes.auditNotes.length > 0 ? auditRes.auditNotes : item.catatan_audit_ai,
+            last_audit_score: resolvedReport.publicationScore,
+            last_audit_report: resolvedReport,
+            updated_at: new Date().toISOString(),
+          };
+          await handleSavePost(auditedPost);
+          setSessionAuditedIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
+          succeeded += 1;
+        } catch (err: unknown) {
+          failed += 1;
+          const msg = err instanceof Error ? err.message : 'Gagal menjalankan Audit QA AI.';
+          errors.push({ chapterId: item.id, title: labelTitle, message: msg });
+        }
+
+        completed += 1;
+        onProgress?.({
+          kind: 'audit',
+          running: i < targetPosts.length - 1,
+          total: targetPosts.length,
+          completed,
+          succeeded,
+          failed,
+          currentTitle: labelTitle,
+          syncedToFirestore: isFirestoreSynced,
+          errors: [...errors],
+        });
+      }
+
+      const finalState: DatabaseBulkProgressState = {
+        kind: 'audit',
+        running: false,
+        total: targetPosts.length,
+        completed,
+        succeeded,
+        failed,
+        syncedToFirestore: isFirestoreSynced,
+        errors,
+        finishedAtIso: new Date().toISOString(),
+      };
+      onProgress?.(finalState);
+
+      if (failed === 0) {
+        showToast(
+          'success',
+          `Audit QA kelompok tuntas untuk ${succeeded} bab${isFirestoreSynced ? ' dan disimpan ke Firebase Firestore' : ''}.`
+        );
+      } else {
+        showToast(
+          'error',
+          `Audit QA kelompok selesai sebagian: ${succeeded}/${targetPosts.length} berhasil, ${failed} gagal.`
+        );
+      }
+      return finalState;
+    },
+    [firebaseStatus.activeSource, handleRunAuditQa, handleSavePost, showToast]
+  );
+
   // Server QA Audit (Read-Only Raw Blogger Post)
   const handleRunRawBloggerAuditAi = useCallback(
     async (
       item: ScannedBloggerPostItem
     ): Promise<{ overallSummary: string; report: ProBloggerAuditReport }> => {
-      const resp = await fetch('/api/cms/audit-qa', {
+      const resp = await authorizedFetch('/api/cms/audit-qa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1315,7 +1698,7 @@ export default function App() {
   // Convert a scanned Blogger post into a local draft JSON without touching Blogger live
   const handleImportScannedPostToStudio = useCallback(
     async (item: ScannedBloggerPostItem, target: 'editor' | 'visuals' = 'editor') => {
-      const structResp = await fetch('/api/cms/structure-from-raw', {
+      const structResp = await authorizedFetch('/api/cms/structure-from-raw', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1369,7 +1752,7 @@ export default function App() {
       postData: ErlanggaCmsPost,
       instruction: string
     ): Promise<{ updatedPost: ErlanggaCmsPost; changeSummary: string }> => {
-      const resp = await fetch('/api/cms/targeted-edit', {
+      const resp = await authorizedFetch('/api/cms/targeted-edit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ postData, instruction }),
@@ -1423,7 +1806,7 @@ export default function App() {
       changeSummary: string;
       remainingReport?: ProBloggerAuditReport;
     }> => {
-      const resp = await fetch('/api/cms/optimize-to-100', {
+      const resp = await authorizedFetch('/api/cms/optimize-to-100', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ postData }),
@@ -1483,7 +1866,7 @@ export default function App() {
         content: string;
       }
     ): Promise<ErlanggaCmsPost> => {
-      const resp = await fetch('/api/svg-theory', {
+      const resp = await authorizedFetch('/api/svg-theory', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1574,7 +1957,7 @@ export default function App() {
     async (
       payload: GenerateBankSoalPayload
     ): Promise<{ ulanganAkhir: ErlanggaUlanganAkhir; ringkasanCakupan: string; modelUsed: string }> => {
-      const resp = await fetch('/api/cms/generate-bank-soal', {
+      const resp = await authorizedFetch('/api/cms/generate-bank-soal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -1695,7 +2078,7 @@ export default function App() {
   const handleTestAllKeys = useCallback(async () => {
     setIsTestingKeys(true);
     try {
-      const resp = await fetch('/api/ai/keys/test', {
+      const resp = await authorizedFetch('/api/ai/keys/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ disabledKeySlots: settings.disabledKeySlots || [] }),
@@ -1759,6 +2142,8 @@ export default function App() {
       options?: {
         autoPilot?: boolean;
         includeLegacyBatch?: boolean;
+        legacyOutputMode?: 'new_post_from_archive' | 'update_legacy_post';
+        customLegacyItems?: ScannedBloggerPostItem[];
         targetChapterIds?: string[];
         scanMode?: 'auto_loop_100' | 'audit_below_100' | 'apply_suggestion';
       }
@@ -1770,10 +2155,22 @@ export default function App() {
       const effectiveAutoPilot = options?.autoPilot ?? autoPilotMode;
       const shouldIncludeLegacy =
         Boolean(options?.includeLegacyBatch) ||
-        /postingan lama|legacy|simonmurd\.com|modernisasi/i.test(command);
+        Boolean(options?.customLegacyItems?.length) ||
+        /postingan lama|legacy|simonmurd\.com|modernisasi|postingan baru|edisi baru|arsip lama/i.test(
+          command
+        );
+      const sourceLegacyList =
+        options?.customLegacyItems && options.customLegacyItems.length > 0
+          ? options.customLegacyItems
+          : scannedBloggerPosts;
+      const resolvedLegacyOutputMode: 'new_post_from_archive' | 'update_legacy_post' =
+        options?.legacyOutputMode ||
+        (/update\s*in-?place|timpa\s+postingan\s+lama|tanpa\s+mengubah\s+url\s+asli/i.test(command)
+          ? 'update_legacy_post'
+          : 'new_post_from_archive');
       const legacyPayload =
-        shouldIncludeLegacy && scannedBloggerPosts.length > 0
-          ? scannedBloggerPosts.slice(0, 12).map((item) => ({
+        shouldIncludeLegacy && sourceLegacyList.length > 0
+          ? sourceLegacyList.slice(0, 12).map((item) => ({
               id: item.bloggerPostId,
               title: item.title,
               url: item.url,
@@ -1803,7 +2200,7 @@ export default function App() {
       setAgentLiveLogs([]);
 
       try {
-        const resp = await fetch('/api/agent/orchestrate', {
+        const resp = await authorizedFetch('/api/agent/orchestrate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: abortController.signal,
@@ -1815,6 +2212,7 @@ export default function App() {
             allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
             autoPilot: effectiveAutoPilot,
             legacyPosts: legacyPayload,
+            legacyOutputMode: resolvedLegacyOutputMode,
             targetChapterIds: options?.targetChapterIds,
             scanMode: options?.scanMode,
           }),
@@ -1855,6 +2253,38 @@ export default function App() {
             setWorkforceRoster(evt.workforce);
           } else if (evt.type === 'below100_scan' && evt.scan) {
             setBelow100Scan(evt.scan);
+          } else if (evt.type === 'handoff' && (evt as any).handoff) {
+            const handoffItem = (evt as any).handoff as EditorialHandoffReport;
+            setEditorialHandoffs((prev) => {
+              const next = [
+                handoffItem,
+                ...prev.filter((h) => h.id !== handoffItem.id),
+              ].slice(0, 60);
+              try {
+                localStorage.setItem('simonmurd_editorial_handoffs_v1', JSON.stringify(next));
+              } catch {
+                // ignore quota error
+              }
+              return next;
+            });
+            if (currentUser && isAuthorizedOwnerUser(currentUser)) {
+              void appendEditorialHandoffToFirestore(currentUser.uid, handoffItem).catch(
+                () => undefined
+              );
+            }
+          } else if (evt.type === 'division_progress' && Array.isArray((evt as any).divisions)) {
+            const nextDivisions = (evt as any).divisions as DivisionProgressState[];
+            setDivisionProgress(nextDivisions);
+            try {
+              localStorage.setItem('simonmurd_division_progress_v1', JSON.stringify(nextDivisions));
+            } catch {
+              // ignore quota error
+            }
+            if (currentUser && isAuthorizedOwnerUser(currentUser)) {
+              void saveDivisionProgressToFirestore(currentUser.uid, nextDivisions).catch(
+                () => undefined
+              );
+            }
           } else if (evt.type === 'retry_queue' && Array.isArray(evt.retryQueue)) {
             setOrchestratorRetryQueue(evt.retryQueue);
           } else if (evt.type === 'post_updated' && evt.post) {
@@ -1886,10 +2316,12 @@ export default function App() {
                 after: nextScore,
               },
             }));
-            if (normalized.blogger_post_id) {
+            const linkedSourceId =
+              normalized.blogger_post_id || normalized.meta.legacy_source_blogger_id;
+            if (linkedSourceId) {
               setScannedBloggerPosts((prev) =>
                 prev.map((s) =>
-                  s.bloggerPostId === normalized.blogger_post_id
+                  s.bloggerPostId === linkedSourceId
                     ? { ...s, remasteredPostId: normalized.id }
                     : s
                 )
@@ -1958,6 +2390,27 @@ export default function App() {
     ]
   );
 
+  const handleSendLegacyArchiveToNewsroom = useCallback(
+    async (items: ScannedBloggerPostItem[]) => {
+      if (items.length === 0) return;
+      const titlesPreview = items
+        .slice(0, 3)
+        .map((i) => `"${i.title}"`)
+        .join(', ');
+      const suffix = items.length > 3 ? ` dan ${items.length - 3} arsip lainnya` : '';
+      setCmsTab('agent');
+      await handleRunOrchestratorCommand(
+        `Produksi ${items.length} arsip postingan lama Blogger (${titlesPreview}${suffix}) menjadi POSTINGAN BARU standar Buku Pro 5 Gerbang (3–5 sub-bab, SVG kontekstual, 15 soal HOTS) tanpa mengubah atau menghapus artikel lama di Blogger.`,
+        {
+          includeLegacyBatch: true,
+          legacyOutputMode: 'new_post_from_archive',
+          customLegacyItems: items,
+        }
+      );
+    },
+    [handleRunOrchestratorCommand]
+  );
+
   // Authenticated fetch helper for protected owner-only backend routes (/api/agent/chat & /api/agent/queue/*)
   const fetchAuthorizedAgentApi = useCallback(async (url: string, init?: RequestInit) => {
     const idToken = await getOwnerFirebaseIdToken();
@@ -1987,6 +2440,9 @@ export default function App() {
       control?: AgentQueueControlState;
       recentBackgroundLogs?: Array<Omit<AgentDelegationLog, 'ownerUid'>>;
       newLogs?: Array<Omit<AgentDelegationLog, 'ownerUid'>>;
+      recentHandoffs?: EditorialHandoffReport[];
+      newHandoffs?: EditorialHandoffReport[];
+      divisionProgress?: DivisionProgressState[];
       cronSecretConfigured?: boolean;
       recoveredStaleCount?: number;
     }) => {
@@ -2033,6 +2489,38 @@ export default function App() {
         setAgentQueueControl(payload.control);
       }
 
+      const incomingHandoffs = [
+        ...(Array.isArray(payload.newHandoffs) ? payload.newHandoffs : []),
+        ...(Array.isArray(payload.recentHandoffs) ? payload.recentHandoffs : []),
+      ];
+      if (incomingHandoffs.length > 0) {
+        setEditorialHandoffs((prev) => {
+          const map = new Map<string, EditorialHandoffReport>();
+          for (const h of [...incomingHandoffs, ...prev]) {
+            if (h?.id && !map.has(h.id)) map.set(h.id, h);
+          }
+          const merged = Array.from(map.values()).slice(0, 60);
+          try {
+            localStorage.setItem('simonmurd_editorial_handoffs_v1', JSON.stringify(merged));
+          } catch {
+            // ignore quota error
+          }
+          return merged;
+        });
+      }
+
+      if (Array.isArray(payload.divisionProgress) && payload.divisionProgress.length === 5) {
+        setDivisionProgress(payload.divisionProgress);
+        try {
+          localStorage.setItem(
+            'simonmurd_division_progress_v1',
+            JSON.stringify(payload.divisionProgress)
+          );
+        } catch {
+          // ignore quota error
+        }
+      }
+
       if (user && isAuthorizedOwnerUser(user)) {
         const syncedChapterIds: string[] = [];
         for (const ch of uniqueChapters) {
@@ -2059,6 +2547,15 @@ export default function App() {
         const logsToPersist = Array.isArray(payload.newLogs) ? payload.newLogs : [];
         for (const lg of logsToPersist.slice(0, 15)) {
           await appendAgentLogToFirestore(user.uid, lg).catch(() => undefined);
+        }
+        const handoffsToPersist = Array.isArray(payload.newHandoffs) ? payload.newHandoffs : [];
+        for (const ho of handoffsToPersist.slice(0, 15)) {
+          await appendEditorialHandoffToFirestore(user.uid, ho).catch(() => undefined);
+        }
+        if (Array.isArray(payload.divisionProgress) && payload.divisionProgress.length === 5) {
+          await saveDivisionProgressToFirestore(user.uid, payload.divisionProgress).catch(
+            () => undefined
+          );
         }
         if (syncedChapterIds.length > 0) {
           await fetchAuthorizedAgentApi('/api/agent/queue/control', {
@@ -2145,6 +2642,124 @@ export default function App() {
       );
     } catch (err: unknown) {
       showToast('error', err instanceof Error ? err.message : 'Gagal memasukkan bab ke antrean.');
+    } finally {
+      setIsSyncingQueue(false);
+    }
+  }, [
+    fetchAuthorizedAgentApi,
+    posts,
+    reconcileServerQueuePayloadToFirestore,
+    settings.allowCrossProviderFailover,
+    settings.disabledKeySlots,
+    showToast,
+  ]);
+
+  const handleEnqueueKkaFaseF = useCallback(async () => {
+    setIsSyncingQueue(true);
+    try {
+      const data = await fetchAuthorizedAgentApi('/api/agent/queue/enqueue', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'kka_fase_f',
+          posts,
+          disabledKeySlots: settings.disabledKeySlots || [],
+          allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+        }),
+      });
+      await reconcileServerQueuePayloadToFirestore({
+        allJobs: data.allJobs as AgentQueueJob[],
+        control: data.control as AgentQueueControlState,
+      });
+      const addedCount = Array.isArray(data.addedOrUpdated) ? data.addedOrUpdated.length : 0;
+      showToast(
+        'success',
+        `${addedCount} bab Buku KKA Fase F - TKJ dimasukkan ke antrean persisten latar belakang.`
+      );
+    } catch (err: unknown) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal memasukkan Buku KKA Fase F ke antrean.'
+      );
+    } finally {
+      setIsSyncingQueue(false);
+    }
+  }, [
+    fetchAuthorizedAgentApi,
+    posts,
+    reconcileServerQueuePayloadToFirestore,
+    settings.allowCrossProviderFailover,
+    settings.disabledKeySlots,
+    showToast,
+  ]);
+
+  const handleEnqueueDasarTjktFaseE = useCallback(async () => {
+    setIsSyncingQueue(true);
+    try {
+      const data = await fetchAuthorizedAgentApi('/api/agent/queue/enqueue', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'dasar_tjkt_fase_e',
+          posts,
+          disabledKeySlots: settings.disabledKeySlots || [],
+          allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+        }),
+      });
+      await reconcileServerQueuePayloadToFirestore({
+        allJobs: data.allJobs as AgentQueueJob[],
+        control: data.control as AgentQueueControlState,
+      });
+      const addedCount = Array.isArray(data.addedOrUpdated) ? data.addedOrUpdated.length : 0;
+      showToast(
+        'success',
+        `${addedCount} bab Buku Dasar-Dasar TJKT Fase E (Kelas X) dimasukkan ke antrean persisten latar belakang.`
+      );
+    } catch (err: unknown) {
+      showToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Gagal memasukkan Buku Dasar-Dasar TJKT Fase E ke antrean.'
+      );
+    } finally {
+      setIsSyncingQueue(false);
+    }
+  }, [
+    fetchAuthorizedAgentApi,
+    posts,
+    reconcileServerQueuePayloadToFirestore,
+    settings.allowCrossProviderFailover,
+    settings.disabledKeySlots,
+    showToast,
+  ]);
+
+  const handleEnqueueKkaUmumFaseF = useCallback(async () => {
+    setIsSyncingQueue(true);
+    try {
+      const data = await fetchAuthorizedAgentApi('/api/agent/queue/enqueue', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'kka_umum_fase_f',
+          posts,
+          disabledKeySlots: settings.disabledKeySlots || [],
+          allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
+        }),
+      });
+      await reconcileServerQueuePayloadToFirestore({
+        allJobs: data.allJobs as AgentQueueJob[],
+        control: data.control as AgentQueueControlState,
+      });
+      const addedCount = Array.isArray(data.addedOrUpdated) ? data.addedOrUpdated.length : 0;
+      showToast(
+        'success',
+        `${addedCount} bab Buku KKA Fase F (Versi Umum) dimasukkan ke antrean persisten latar belakang.`
+      );
+    } catch (err: unknown) {
+      showToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Gagal memasukkan Buku KKA Fase F (Versi Umum) ke antrean.'
+      );
     } finally {
       setIsSyncingQueue(false);
     }
@@ -2256,6 +2871,7 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({
           batchSize: 1,
+          forceRun: true,
           triggerSource: 'manual_ui_button',
           posts,
           disabledKeySlots: settings.disabledKeySlots || [],
@@ -2341,7 +2957,7 @@ export default function App() {
   );
 
   const handleSendAgentChat = useCallback(
-    async (text: string) => {
+    async (text: string, targetRole: EditorialDivisionId = 'all_redaksi') => {
       const trimmed = text.trim();
       if (trimmed.length < 2) return;
       const nowIso = new Date().toISOString();
@@ -2350,6 +2966,7 @@ export default function App() {
         sessionId: agentSessionIdRef.current,
         role: 'user',
         intent: 'chat_analysis',
+        targetRole,
         content: trimmed,
         createdAtIso: nowIso,
       };
@@ -2361,12 +2978,16 @@ export default function App() {
           method: 'POST',
           body: JSON.stringify({
             message: trimmed,
+            targetRole,
             history: [...agentMessages.slice(-10), userMsg].map((m) => ({
               role: m.role,
               content: m.content,
               intent: m.intent,
+              speakerRole: m.speakerRole,
             })),
             posts,
+            recentHandoffs: editorialHandoffs.slice(0, 15),
+            divisionProgress,
             disabledKeySlots: settings.disabledKeySlots || [],
             allowCrossProviderFailover: settings.allowCrossProviderFailover !== false,
             sessionRepairedIds,
@@ -2379,7 +3000,16 @@ export default function App() {
           sessionId: agentSessionIdRef.current,
           role: 'assistant',
           intent: (res.intent as AgentConversationMessage['intent']) || 'chat_analysis',
+          targetRole,
+          speakerRole: (res.speakerRole as EditorialDivisionId) || targetRole,
           content: String(res.reply || 'Permintaan diterima.'),
+          editorialReplies: Array.isArray(res.editorialReplies)
+            ? (res.editorialReplies as EditorialReplyBubble[])
+            : undefined,
+          diagnostic:
+            res.diagnostic && typeof res.diagnostic === 'object'
+              ? (res.diagnostic as EditorialDiagnosticBlock)
+              : undefined,
           quickActions: Array.isArray(res.quickActions)
             ? (res.quickActions as AgentChatQuickAction[])
             : undefined,
@@ -2398,6 +3028,7 @@ export default function App() {
               targetChapterIds?: string[];
               autoPilot?: boolean;
               includeLegacyBatch?: boolean;
+              legacyOutputMode?: 'new_post_from_archive' | 'update_legacy_post';
               queueDirective?: 'pause' | 'resume' | 'process_batch' | 'enqueue_below_100' | 'enqueue_chapters';
             }
           | undefined;
@@ -2426,6 +3057,7 @@ export default function App() {
           await handleRunOrchestratorCommand(plan.command, {
             autoPilot: plan.autoPilot,
             includeLegacyBatch: plan.includeLegacyBatch,
+            legacyOutputMode: plan.legacyOutputMode,
             targetChapterIds: plan.targetChapterIds,
             scanMode: plan.scanMode,
           });
@@ -2434,14 +3066,15 @@ export default function App() {
             sessionId: agentSessionIdRef.current,
             role: 'assistant',
             intent: 'system_summary',
+            speakerRole: targetRole === 'all_redaksi' ? 'orchestrator' : targetRole,
             content:
-              'Eksekusi perintah delegasi multi-agen telah selesai dijalankan dan hasilnya otomatis tersimpan ke Firebase Firestore. Anda dapat memeriksa skor terbaru pada Kartu Saran Prioritas atau memberi instruksi lanjutan.',
+              'Eksekusi delegasi multi-agen telah selesai dijalankan, laporan estafet antar-divisi tercatat, dan hasilnya otomatis tersimpan ke Firebase Firestore.',
             providerUsed: 'ORCHESTRATOR_DONE',
             createdAtIso: new Date().toISOString(),
           });
         }
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Gagal memproses percakapan Kepala Agen.';
+        const msg = err instanceof Error ? err.message : 'Gagal memproses percakapan Ruang Redaksi.';
         showToast('error', msg);
         throw err;
       } finally {
@@ -2450,6 +3083,8 @@ export default function App() {
     },
     [
       agentMessages,
+      divisionProgress,
+      editorialHandoffs,
       fetchAuthorizedAgentApi,
       handleEnqueueBelow100,
       handleEnqueueSingleChapter,
@@ -2569,8 +3204,23 @@ export default function App() {
     if (user && isAuthorizedOwnerUser(user) && idsToDelete.length > 0) {
       await clearAgentConversationsFromFirestore(user.uid, idsToDelete).catch(() => undefined);
     }
-    showToast('success', 'Riwayat percakapan Kepala Agen dibersihkan.');
+    showToast('success', 'Riwayat percakapan Ruang Redaksi dibersihkan.');
   }, [agentMessages, showToast]);
+
+  const handleClearEditorialHandoffs = useCallback(async () => {
+    const idsToDelete = editorialHandoffs.map((h) => h.id);
+    setEditorialHandoffs([]);
+    try {
+      localStorage.removeItem('simonmurd_editorial_handoffs_v1');
+    } catch {
+      // ignore storage cleanup failure
+    }
+    const user = firebaseAuth.currentUser;
+    if (user && isAuthorizedOwnerUser(user) && idsToDelete.length > 0) {
+      await clearEditorialHandoffsFromFirestore(user.uid, idsToDelete).catch(() => undefined);
+    }
+    showToast('success', 'Log estafet antar-divisi berhasil dibersihkan.');
+  }, [editorialHandoffs, showToast]);
 
   // Legacy Theme XML Handlers
   const handleDownloadXml = () => {
@@ -3089,6 +3739,8 @@ export default function App() {
                 onSyncFromSheets={handleSyncFromSheets}
                 onPushPostToSheets={handleSavePost}
                 onPublishToBlogger={handlePublishToBlogger}
+                onBulkPublishToBlogger={handleBulkPublishToBlogger}
+                onBulkAuditQa={handleBulkAuditQa}
                 onOpenSettings={() => setCmsTab('settings')}
                 onScanBloggerBatch={handleScanBloggerBatch}
                 onInspectScannedBloggerPost={(item) => {
@@ -3098,13 +3750,23 @@ export default function App() {
                 onImportScannedPostToStudio={handleImportScannedPostToStudio}
                 onGenerateFaseFChapterAi={handleGenerateFaseFChapterAi}
                 onCreateFaseFDraft={handleCreateFaseFDraft}
+                onEnqueueBookToBackground={(bookNum) =>
+                  bookNum === 8
+                    ? handleEnqueueKkaUmumFaseF()
+                    : bookNum === 7
+                    ? handleEnqueueDasarTjktFaseE()
+                    : handleEnqueueKkaFaseF()
+                }
                 firebaseStatus={firebaseStatus}
                 questionBankCount={firestoreQuestions.length}
                 onFirebaseSignIn={handleFirebaseSignIn}
                 isFetchingXmlFeed={isFetchingXmlFeed}
+                bloggerArchiveSummary={bloggerArchiveSummary}
                 onFetchBloggerXmlFeed={handleFetchBloggerXmlFeed}
                 remasteringPostId={remasteringLegacyId}
-                onRemasterLegacyPost={handleRemasterLegacyPost}
+                onCreateNewPostFromLegacy={handleCreateNewPostFromLegacy}
+                onSendLegacyBatchToNewsroom={handleSendLegacyArchiveToNewsroom}
+                onRemasterLegacyPost={handleRemasterLegacyInPlace}
                 onOpenLegacyDiff={(targetPost) => setDiffModalPostId(targetPost.id)}
                 isProducingFiveGate={isProducingFiveGate}
                 onProduceFiveGateFromRaw={handleProduceFiveGateFromRaw}
@@ -3153,7 +3815,8 @@ export default function App() {
                 onSavePost={handleSavePost}
                 onPublishToBlogger={handlePublishToBlogger}
                 onRunFiveGateQc={handleRunFiveGateQc}
-                onRemasterScannedBloggerPost={handleRemasterLegacyPost}
+                onCreateNewPostFromLegacy={handleCreateNewPostFromLegacy}
+                onRemasterScannedBloggerPost={handleRemasterLegacyInPlace}
                 onOpenLegacyDiff={(targetPost) => setDiffModalPostId(targetPost.id)}
                 onRunAuditQa={handleRunAuditQa}
                 onRunRawBloggerAuditAi={handleRunRawBloggerAuditAi}
@@ -3193,6 +3856,8 @@ export default function App() {
                 sessionAuditedIds={sessionAuditedIds}
                 retryQueue={orchestratorRetryQueue}
                 conversationMessages={agentMessages}
+                editorialHandoffs={editorialHandoffs}
+                divisionProgress={divisionProgress}
                 isChatting={isAgentChatting}
                 queueJobs={agentQueueJobs}
                 queueControl={agentQueueControl}
@@ -3202,10 +3867,14 @@ export default function App() {
                 onSendChat={handleSendAgentChat}
                 onQuickAction={handleAgentQuickAction}
                 onClearConversation={handleClearAgentConversation}
+                onClearHandoffs={handleClearEditorialHandoffs}
                 onPauseQueue={handlePauseBackgroundQueue}
                 onResumeQueue={handleResumeBackgroundQueue}
                 onProcessOneBatch={handleProcessOneBackgroundBatch}
                 onEnqueueBelow100={handleEnqueueBelow100}
+                onEnqueueKkaFaseF={handleEnqueueKkaFaseF}
+                onEnqueueDasarTjktFaseE={handleEnqueueDasarTjktFaseE}
+                onEnqueueKkaUmumFaseF={handleEnqueueKkaUmumFaseF}
                 onEnqueueChapter={handleEnqueueSingleChapter}
                 onRefreshAndRecoverQueue={handleSyncAndRecoverQueue}
                 onRemoveQueueJob={handleRemoveBackgroundQueueJob}

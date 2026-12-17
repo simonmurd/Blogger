@@ -175,7 +175,8 @@ service cloud.firestore {
       && isOptionalString(data, 'mapel', 200)
       && data.taskType in [
         'upgrade_100', 'audit_below_100', 'fix_svg', 'optimize_materi_seo',
-        'bank_soal', 'generate_fase_f', 'custom_command'
+        'bank_soal', 'generate_fase_f', 'generate_kka', 'new_post_from_archive',
+        'custom_command'
       ]
       && data.instruction is string && data.instruction.size() >= 1 && data.instruction.size() <= 1500
       && (data.priority is int || data.priority is float) && data.priority >= 0 && data.priority <= 10000
@@ -202,7 +203,10 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'id', 'ownerUid', 'isPaused', 'staleThresholdMinutes', 'batchSize',
         'lastBatchAt', 'lastBatchSummary', 'lastTriggerSource',
-        'totalCompletedCount', 'createdAt', 'updatedAt'
+        'totalCompletedCount', 'pacingMode', 'recommendedBatchSize',
+        'recommendedDelaySeconds', 'nextAllowedRunAt', 'pacingReason',
+        'pacingPriorityChapterId', 'pacingPriorityDivision', 'pacingProviderUsed',
+        'pacingDecidedAt', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.id)
       && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
@@ -213,6 +217,15 @@ service cloud.firestore {
       && isOptionalString(data, 'lastBatchSummary', 1000)
       && isOptionalString(data, 'lastTriggerSource', 120)
       && data.totalCompletedCount is int && data.totalCompletedCount >= 0 && data.totalCompletedCount <= 100000
+      && (!('pacingMode' in data) || data.pacingMode in ['normal', 'dipercepat', 'hati_hati', 'jeda_sementara'])
+      && (!('recommendedBatchSize' in data) || (data.recommendedBatchSize is int && data.recommendedBatchSize >= 0 && data.recommendedBatchSize <= 3))
+      && (!('recommendedDelaySeconds' in data) || (data.recommendedDelaySeconds is int && data.recommendedDelaySeconds >= 60 && data.recommendedDelaySeconds <= 3600))
+      && isOptionalString(data, 'nextAllowedRunAt', 64)
+      && isOptionalString(data, 'pacingReason', 600)
+      && isOptionalString(data, 'pacingPriorityChapterId', 128)
+      && (!('pacingPriorityDivision' in data) || data.pacingPriorityDivision in ['orchestrator', 'materi_seo', 'visual_svg', 'qa_bank_soal', 'qa_auditor'])
+      && isOptionalString(data, 'pacingProviderUsed', 120)
+      && isOptionalString(data, 'pacingDecidedAt', 64)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -222,15 +235,28 @@ service cloud.firestore {
         'id', 'ownerUid', 'sessionId', 'role', 'intent', 'content', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'id', 'ownerUid', 'sessionId', 'role', 'intent', 'content',
-        'quickActions', 'contextSummary', 'providerUsed', 'createdAt', 'updatedAt'
+        'id', 'ownerUid', 'sessionId', 'role', 'intent', 'targetRole', 'speakerRole',
+        'content', 'editorialReplies', 'diagnostic', 'quickActions', 'contextSummary',
+        'providerUsed', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.id)
       && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
       && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 128
       && data.role in ['user', 'assistant']
       && data.intent in ['chat_analysis', 'execute_command', 'queue_action', 'system_summary']
+      && (!('targetRole' in data) || data.targetRole in [
+        'all_redaksi', 'orchestrator', 'materi_seo', 'visual_svg', 'qa_bank_soal', 'qa_auditor'
+      ])
+      && (!('speakerRole' in data) || data.speakerRole in [
+        'all_redaksi', 'orchestrator', 'materi_seo', 'visual_svg', 'qa_bank_soal', 'qa_auditor'
+      ])
       && data.content is string && data.content.size() >= 1 && data.content.size() <= 8000
+      && (!('editorialReplies' in data) || (
+        data.editorialReplies is list &&
+        data.editorialReplies.size() <= 6 &&
+        (data.editorialReplies.size() == 0 || data.editorialReplies[0] is map)
+      ))
+      && (!('diagnostic' in data) || data.diagnostic is map)
       && (!('quickActions' in data) || (
         data.quickActions is list &&
         data.quickActions.size() <= 6 &&
@@ -238,6 +264,47 @@ service cloud.firestore {
       ))
       && isOptionalString(data, 'contextSummary', 1000)
       && isOptionalString(data, 'providerUsed', 120)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidEditorialHandoff(data) {
+      return data.keys().hasAll([
+        'id', 'ownerUid', 'runId', 'fromRole', 'toRole', 'chapterTitle',
+        'status', 'summary', 'metrics', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerUid', 'runId', 'fromRole', 'toRole', 'chapterId',
+        'chapterTitle', 'status', 'summary', 'errorReason', 'metrics',
+        'providerUsed', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+      && data.runId is string && data.runId.size() >= 1 && data.runId.size() <= 128
+      && data.fromRole in ['orchestrator', 'materi_seo', 'visual_svg', 'qa_bank_soal', 'qa_auditor']
+      && data.toRole in ['orchestrator', 'materi_seo', 'visual_svg', 'qa_bank_soal', 'qa_auditor']
+      && isOptionalString(data, 'chapterId', 128)
+      && data.chapterTitle is string && data.chapterTitle.size() >= 1 && data.chapterTitle.size() <= 300
+      && data.status in ['selesai', 'revisi', 'kendala_fallback', 'perlu_tinjauan']
+      && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 1200
+      && isOptionalString(data, 'errorReason', 600)
+      && data.metrics is map
+      && isOptionalString(data, 'providerUsed', 120)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDivisionProgress(data) {
+      return data.keys().hasAll([
+        'id', 'ownerUid', 'divisions', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerUid', 'divisions', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+      && data.divisions is list && data.divisions.size() <= 8
+      && (data.divisions.size() == 0 || data.divisions[0] is map)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -411,7 +478,10 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'isPaused', 'staleThresholdMinutes', 'batchSize',
             'lastBatchAt', 'lastBatchSummary', 'lastTriggerSource',
-            'totalCompletedCount', 'updatedAt'
+            'totalCompletedCount', 'pacingMode', 'recommendedBatchSize',
+            'recommendedDelaySeconds', 'nextAllowedRunAt', 'pacingReason',
+            'pacingPriorityChapterId', 'pacingPriorityDivision', 'pacingProviderUsed',
+            'pacingDecidedAt', 'updatedAt'
           ])
         );
       allow delete: if isValidId(controlId) && isOwnerDoc(existing().ownerUid);
@@ -435,9 +505,58 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'content', 'quickActions', 'contextSummary', 'providerUsed', 'updatedAt'
+          'content', 'editorialReplies', 'diagnostic', 'quickActions',
+          'contextSummary', 'providerUsed', 'updatedAt'
         ]);
       allow delete: if isValidId(messageId) && isOwnerDoc(existing().ownerUid);
+    }
+
+    match /editorial_handoffs/{handoffId} {
+      allow get: if isValidId(handoffId) && isAuthorizedOwner() && (resource == null || isOwnerDoc(existing().ownerUid));
+      allow list: if isAuthorizedOwner() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(handoffId)
+        && isAuthorizedOwner()
+        && isValidEditorialHandoff(incoming())
+        && incoming().id == handoffId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(handoffId)
+        && isOwnerDoc(existing().ownerUid)
+        && isValidEditorialHandoff(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'summary', 'errorReason', 'metrics', 'providerUsed', 'updatedAt'
+        ]);
+      allow delete: if isValidId(handoffId) && isOwnerDoc(existing().ownerUid);
+    }
+
+    match /division_progress/{progressId} {
+      allow get: if isValidId(progressId) && isAuthorizedOwner() && (
+        resource == null
+          ? progressId == ('division-progress-' + request.auth.uid)
+          : isOwnerDoc(existing().ownerUid)
+      );
+      allow list: if isAuthorizedOwner() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(progressId)
+        && isAuthorizedOwner()
+        && isValidDivisionProgress(incoming())
+        && incoming().id == progressId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(progressId)
+        && isOwnerDoc(existing().ownerUid)
+        && isValidDivisionProgress(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['divisions', 'updatedAt']);
+      allow delete: if isValidId(progressId) && isOwnerDoc(existing().ownerUid);
     }
   }
 }

@@ -1,8 +1,13 @@
 import type { ErlanggaCmsPost } from '../types/erlanggaCms';
 
+export type FaseFBookNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
+export type CurriculumPhase = 'fase_e' | 'fase_f';
+
 export interface FaseFBookMeta {
-  bookNumber: 1 | 2 | 3 | 4 | 5;
+  bookNumber: FaseFBookNumber;
   id: string;
+  phase: CurriculumPhase;
   title: string;
   shortTitle: string;
   gradeLabel: string;
@@ -15,7 +20,8 @@ export interface FaseFBookMeta {
 
 export interface FaseFCatalogChapter {
   id: string;
-  bookNumber: 1 | 2 | 3 | 4 | 5;
+  phase: CurriculumPhase;
+  bookNumber: FaseFBookNumber;
   bookTitle: string;
   chapterNumber: number;
   nomorBab: string;
@@ -36,6 +42,7 @@ export const TJKT_FASE_F_BOOKS: FaseFBookMeta[] = [
   {
     bookNumber: 1,
     id: 'buku-1-perencanaan-pengalamatan',
+    phase: 'fase_f',
     title: 'Perencanaan dan Pengalamatan Jaringan',
     shortTitle: 'Buku 1 · Perencanaan & Pengalamatan',
     gradeLabel: 'Fase F · Kelas XI TJKT',
@@ -50,6 +57,7 @@ export const TJKT_FASE_F_BOOKS: FaseFBookMeta[] = [
   {
     bookNumber: 2,
     id: 'buku-2-kabel-nirkabel',
+    phase: 'fase_f',
     title: 'Teknologi Jaringan Kabel dan Nirkabel',
     shortTitle: 'Buku 2 · Kabel & Nirkabel',
     gradeLabel: 'Fase F · Kelas XI TJKT',
@@ -64,6 +72,7 @@ export const TJKT_FASE_F_BOOKS: FaseFBookMeta[] = [
   {
     bookNumber: 3,
     id: 'buku-3-keamanan-jaringan',
+    phase: 'fase_f',
     title: 'Keamanan Jaringan',
     shortTitle: 'Buku 3 · Keamanan Jaringan',
     gradeLabel: 'Fase F · Kelas XI–XII TJKT',
@@ -78,6 +87,7 @@ export const TJKT_FASE_F_BOOKS: FaseFBookMeta[] = [
   {
     bookNumber: 4,
     id: 'buku-4-konfigurasi-perangkat',
+    phase: 'fase_f',
     title: 'Pemasangan dan Konfigurasi Perangkat Jaringan',
     shortTitle: 'Buku 4 · Konfigurasi Perangkat',
     gradeLabel: 'Fase F · Kelas XII TJKT',
@@ -97,6 +107,7 @@ export const TJKT_FASE_F_BOOKS: FaseFBookMeta[] = [
   {
     bookNumber: 5,
     id: 'buku-5-administrasi-sistem-jaringan',
+    phase: 'fase_f',
     title: 'Administrasi Sistem Jaringan',
     shortTitle: 'Buku 5 · Administrasi Sistem (ASJ)',
     gradeLabel: 'Fase F · Kelas XII TJKT',
@@ -108,10 +119,68 @@ export const TJKT_FASE_F_BOOKS: FaseFBookMeta[] = [
     cpSummary:
       'Peserta didik mampu menginstalasi, mengonfigurasi, mengelola virtualisasi/kontainer, serta memantau layanan server jaringan produksi berbasis Linux CLI maupun VPS cloud secara aman.',
   },
+  {
+    bookNumber: 6,
+    id: 'buku-6-kka-fase-f-tkj',
+    phase: 'fase_f',
+    title: 'Buku KKA Fase F - TKJ',
+    shortTitle: 'Buku 6 · KKA Fase F - TKJ (14 Bab)',
+    gradeLabel: 'Fase F · Kelas XI–XII TKJ',
+    primaryLabel: 'Koding dan Kecerdasan Artifisial TKJ',
+    extraLabels: ['Fase F', 'TKJ', 'TJKT', 'KKA', 'Python', 'Kecerdasan Artifisial'],
+    accentColor: '#f59e0b',
+    summary:
+      'Pemrograman Python OOP untuk perangkat jaringan, enkapsulasi kredensial, log CSV/JSON, SQLite inventaris, EDA Pandas/Matplotlib, Regresi & Klasifikasi scikit-learn, NLP tiket helpdesk, integrasi API LLM, hingga proyek terintegrasi GitHub.',
+    cpSummary:
+      'Peserta didik mampu mengembangkan solusi otomasi jaringan dan kecerdasan artifisial berbasis Python (OOP, pengolahan data log, basis data SQLite, pembelajaran mesin, NLP, dan API KA Generatif) secara aman dan etis untuk lingkungan kerja TKJ.',
+  },
+  {
+    bookNumber: 7,
+    id: 'buku-7-dasar-tjkt-fase-e',
+    phase: 'fase_e',
+    title: 'Buku Dasar-Dasar TJKT (Fase E - Kelas X)',
+    shortTitle: 'Buku 7 · Dasar-Dasar TJKT Fase E (7 Bab)',
+    gradeLabel: 'Fase E · Kelas X TJKT',
+    primaryLabel: 'Dasar-Dasar TJKT Fase E',
+    extraLabels: [
+      'Fase E',
+      'Kelas X',
+      'TJKT',
+      'Kurikulum Merdeka',
+      'Buku Dasar-Dasar TJKT Fase E',
+    ],
+    accentColor: '#10b981',
+    summary:
+      'Kurikulum Merdeka SMK/MAK Kelas X (7 Peta Materi Utama): Proses bisnis & perencanaan jaringan, perkembangan teknologi telekomunikasi, perangkat keras & data center, pengalamatan TCP/IP & keamanan dasar, alat ukur jaringan, K3LH & budaya kerja 5R, serta profesi & kewirausahaan TJKT.',
+    cpSummary:
+      'Peserta didik SMK/MAK Kelas X (Fase E) mampu memahami fondasi proses bisnis TJKT, perkembangan teknologi jaringan modern, perangkat keras dan sistem komputer/LAN-MAN-WAN, pengalamatan TCP/IP dan dasar keamanan, alat ukur telekomunikasi, K3LH & 5R, serta profil profesi dan kewirausahaan bidang TJKT.',
+  },
+  {
+    bookNumber: 8,
+    id: 'buku-8-kka-fase-f-umum',
+    phase: 'fase_f',
+    title: 'Buku KKA Fase F - Versi Umum (SMA/MA/SMK/MAK)',
+    shortTitle: 'Buku 8 · KKA Fase F Umum (6 Bab)',
+    gradeLabel: 'Fase F · Kelas XI–XII SMA/MA/SMK/MAK',
+    primaryLabel: 'KKA Fase F Umum',
+    extraLabels: [
+      'Fase F',
+      'KKA',
+      'KKA Umum',
+      'Koding dan Kecerdasan Artifisial',
+      'Python',
+      'SMA MA SMK MAK',
+    ],
+    accentColor: '#8b5cf6',
+    summary:
+      'Dasar-dasar Koding dan Kecerdasan Artifisial (KKA) Fase F versi umum untuk SMA/MA/SMK/MAK (6 Elemen & Kompetensi Inti): Berpikir Komputasional, Literasi Digital Tingkat Lanjut, Algoritma Pemrograman (OOP & IoT), Analisis Data & Big Data, Pemrograman KA/ML/NLP/LLM, serta Literasi & Etika KA.',
+    cpSummary:
+      'Peserta didik Fase F (Kelas XI–XII SMA/MA/SMK/MAK) mampu menerapkan pemrograman tingkat lanjut (OOP & engineering process), pengolahan data/basis data/big data, pengembangan sistem KA (ML, NLP, LLM), produksi konten digital kolaboratif, serta pemanfaatan KA secara aman, etis, dan berpusat pada manusia.',
+  },
 ];
 
 interface RawChapterSeed {
-  bookNumber: 1 | 2 | 3 | 4 | 5;
+  bookNumber: FaseFBookNumber;
   chapterNumber: number;
   title: string;
   focus: string;
@@ -853,25 +922,480 @@ const RAW_FASE_F_CHAPTERS: RawChapterSeed[] = [
     extraLabels: ['VPS', 'aaPanel', 'WireGuard VPN', 'Zabbix'],
     matchKeywords: ['manajemen vps', 'aapanel', 'zabbix/snmp'],
   },
+
+  // ================= BUKU 6: BUKU KKA FASE F - TKJ (14 BAB) =================
+  {
+    bookNumber: 6,
+    chapterNumber: 1,
+    title: 'Pemodelan Objek & Class untuk Perangkat Jaringan',
+    focus:
+      'Penerapan Class, Object, konstruktor __init__, Attribute, dan Method pada pemodelan Router, Switch, dan Access Point menggunakan Python.',
+    diagramHint:
+      'Diagram kelas UML sederhana untuk pemodelan PerangkatJaringan dengan atribut (hostname, ip_address, status) dan method (ping(), cek_status(), tampilkan_info()) yang diinstansiasi menjadi objek Router, Switch, dan Access Point.',
+    subBabOutline: [
+      'Paradigma Pemrograman Berorientasi Objek (OOP) untuk Otomasi Jaringan TKJ',
+      'Anatomi Class, Konstruktor __init__, Attribute & Method pada Python',
+      'Implementasi Objek Router, Switch & Access Point serta Pengujian CLI',
+    ],
+    extraLabels: ['OOP Python', 'Class dan Object', 'Otomasi Jaringan'],
+    matchKeywords: ['pemodelan objek & class', 'pemodelan objek dan class', '__init__, attribute, method'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 2,
+    title: 'Enkapsulasi & Keamanan Kredensial Perangkat',
+    focus:
+      'Melindungi data sensitif dengan private attribute (__), Getter & Setter, validasi kekuatan password Winbox, dan validasi format IPv4.',
+    diagramHint:
+      'Diagram alur enkapsulasi Python: akses luar terblokir ke private attribute (__password_winbox, __ip_mgmt) dan wajib melewati method Getter/Setter dengan gerbang validasi panjang password dan format 4 oktet IPv4.',
+    subBabOutline: [
+      'Risiko Kredensial Terbuka pada Skrip Jaringan & Konsep Enkapsulasi',
+      'Penerapan Private Attribute (__), Name Mangling, Getter & Setter di Python',
+      'Validasi Password Winbox & Format Alamat IPv4 (0–255 per Oktet)',
+    ],
+    extraLabels: ['Enkapsulasi', 'Keamanan Kredensial', 'Validasi IPv4'],
+    matchKeywords: ['enkapsulasi & keamanan kredensial', 'enkapsulasi dan keamanan kredensial', 'password winbox'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 3,
+    title: 'Pewarisan & Polimorfisme Perangkat Jaringan',
+    focus:
+      'Merancang hierarki Parent/Child Class dan Method Overriding pada RouterMikrotik, SwitchManageable, serta SensorSuhuRak.',
+    diagramHint:
+      'Diagram hierarki pewarisan (Inheritance) dari Parent Class PerangkatJaringan menuju 3 Child Class (RouterMikrotik, SwitchManageable, SensorSuhuRak) dengan implementasi Polimorfisme method cek_kesehatan().',
+    subBabOutline: [
+      'Konsep Pewarisan (Inheritance) & Pemanggilan super() untuk Menghindari Duplikasi Kode',
+      'Merancang Child Class RouterMikrotik, SwitchManageable & SensorSuhuRak',
+      'Polimorfisme & Method Overriding pada Monitoring Armada Perangkat Rak Server',
+    ],
+    extraLabels: ['Inheritance', 'Polimorfisme', 'Method Overriding'],
+    matchKeywords: ['pewarisan & polimorfisme perangkat', 'routermikrotik, switchmanageable', 'sensorsuhurak'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 4,
+    title: 'Pemrosesan File Log Jaringan (CSV & JSON)',
+    focus:
+      'Membaca file log jaringan, menyaring anomali login gagal (brute-force), dan mengekspor laporan log firewall menggunakan modul csv dan json.',
+    diagramHint:
+      'Diagram pipeline ETL log jaringan: File Log Mentah (.csv/.log) -> Parser Python (modul csv) -> Filter Anomali Login Gagal (>= 5 percobaan/IP) -> Ekspor Laporan Terstruktur (.json) siap audit.',
+    subBabOutline: [
+      'Struktur Log Firewall, Syslog & Format Pertukaran Data CSV vs JSON',
+      'Membaca & Menyaring Anomali Percobaan Login Gagal Menggunakan Modul csv',
+      'Agregasi IP Mencurigakan & Ekspor Laporan Insiden Terstruktur ke JSON',
+    ],
+    extraLabels: ['Log Jaringan', 'CSV Python', 'JSON', 'Deteksi Anomali'],
+    matchKeywords: ['pemrosesan file log jaringan', 'log firewall menggunakan modul csv'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 5,
+    title: 'Data Encoding & Transformasi Fitur Jaringan',
+    focus:
+      'Penerapan Label Encoding dan One-Hot Encoding untuk mengubah atribut kategorikal protokol TCP/UDP/ICMP dan status port menjadi fitur numerik.',
+    diagramHint:
+      'Diagram transformasi tabel dataset jaringan: kolom kategorikal Protokol (TCP, UDP, ICMP) dan Status Port (Open, Closed, Filtered) diubah melalui Label Encoding (0,1,2) vs One-Hot Encoding (kolom biner 0/1) sebelum masuk model ML.',
+    subBabOutline: [
+      'Mengapa Algoritma Machine Learning Membutuhkan Fitur Numerik',
+      'Penerapan Label Encoding untuk Data Ordinal & Status Koneksi Jaringan',
+      'One-Hot Encoding Protokol TCP/UDP/ICMP & Pencegahan Bias Numerik',
+    ],
+    extraLabels: ['Data Encoding', 'One-Hot Encoding', 'Feature Engineering'],
+    matchKeywords: ['data encoding & transformasi fitur', 'one-hot encoding', 'tcp/udp/icmp'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 6,
+    title: 'Manajemen Basis Data Inventaris dengan SQLite',
+    focus:
+      'Implementasi operasi CRUD SQL menggunakan modul sqlite3 Python untuk mencatat riwayat ping, uptime, dan jadwal maintenance server.',
+    diagramHint:
+      'Diagram skema relasional database SQLite inventaris TKJ (tabel perangkat, log_ping, jadwal_maintenance) terhubung ke skrip Python sqlite3 melalui query parameterized INSERT, SELECT, UPDATE, dan DELETE.',
+    subBabOutline: [
+      'Arsitektur Basis Data Ringan SQLite & Desain Tabel Inventaris Perangkat TKJ',
+      'Operasi CRUD Aman (Create, Read, Update, Delete) Menggunakan Parameterized Query sqlite3',
+      'Pencatatan Otomatis Riwayat Ping, Uptime & Maintenance Server',
+    ],
+    extraLabels: ['SQLite', 'CRUD SQL', 'Inventaris Jaringan'],
+    matchKeywords: ['basis data inventaris dengan sqlite', 'crud sql dengan sqlite3'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 7,
+    title: 'Visualisasi & Analisis Trafik EDA (Pandas & Matplotlib)',
+    focus:
+      'Mengolah log bandwidth dan beban CPU server menggunakan pandas lalu menyusun grafik Line Chart dan Bar Chart diagnostik dengan matplotlib.',
+    diagramHint:
+      'Diagram alur Exploratory Data Analysis (EDA) trafik jaringan: CSV Log Bandwidth & CPU -> Pembersihan & Resampling DataFrame Pandas -> Grafik Line Chart tren jam sibuk & Bar Chart perbandingan beban antar server Matplotlib.',
+    subBabOutline: [
+      'Konsep Exploratory Data Analysis (EDA) untuk Diagnostik Performa Jaringan',
+      'Manipulasi DataFrame, Statistik Deskriptif & Deteksi Puncak Trafik dengan Pandas',
+      'Pembuatan Grafik Line Chart Bandwidth & Bar Chart Beban CPU dengan Matplotlib',
+    ],
+    extraLabels: ['EDA', 'Pandas', 'Matplotlib', 'Analisis Trafik'],
+    matchKeywords: ['visualisasi & analisis trafik eda', 'pandas', 'matplotlib'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 8,
+    title: 'Prediksi Kapasitas Jaringan — Regresi Linear',
+    focus:
+      'Menerapkan Supervised Learning Linear Regression dengan scikit-learn untuk memprediksi kebutuhan bandwidth berdasarkan jumlah user aktif.',
+    diagramHint:
+      'Diagram scatter plot hubungan Jumlah User Aktif (sumbu X) terhadap Konsumsi Bandwidth Mbps (sumbu Y) dengan garis Regresi Linear y = mx + b serta titik proyeksi kapasitas semester berikutnya.',
+    subBabOutline: [
+      'Konsep Supervised Learning & Persamaan Linear Regression (Slope, Intercept, R²)',
+      'Pelatihan Model Prediksi Bandwidth Berbasis Jumlah User dengan scikit-learn',
+      'Interpretasi MAE/RMSE & Perencanaan Upgrade Link ISP Berbasis Data',
+    ],
+    extraLabels: ['Linear Regression', 'scikit-learn', 'Prediksi Bandwidth'],
+    matchKeywords: ['prediksi kapasitas jaringan', 'regresi', 'linear regression'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 9,
+    title: 'Deteksi Gangguan Jaringan — Klasifikasi Decision Tree',
+    focus:
+      'Membangun model klasifikasi Decision Tree untuk mengategorikan status koneksi Optimal, Degradasi, atau Putus dari data latensi dan packet loss.',
+    diagramHint:
+      'Diagram pohon keputusan (Decision Tree) deteksi gangguan jaringan: Root Node Packet Loss > 15% -> Putus; cabang kiri Latensi > 80ms -> Degradasi; selain itu -> Optimal.',
+    subBabOutline: [
+      'Konsep Klasifikasi Multi-Kelas & Cara Kerja Pemecahan Node Decision Tree (Gini/Entropy)',
+      'Menyusun Dataset Latensi (ms), Jitter & Packet Loss (%) untuk Label Optimal/Degradasi/Putus',
+      'Implementasi DecisionTreeClassifier di scikit-learn & Uji Prediksi Real-Time',
+    ],
+    extraLabels: ['Decision Tree', 'Klasifikasi', 'Deteksi Gangguan'],
+    matchKeywords: ['deteksi gangguan jaringan', 'klasifikasi', 'decision tree'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 10,
+    title: 'Evaluasi & Validasi Model AI (Train-Test Split & Confusion Matrix)',
+    focus:
+      'Mencegah overfitting dengan train_test_split serta mengukur akurasi, precision, recall, dan F1-score menggunakan Confusion Matrix.',
+    diagramHint:
+      'Diagram pemisahan dataset 80% Training / 20% Testing berdampingan dengan matriks Confusion Matrix 3x3 (Optimal, Degradasi, Putus) yang menyoroti True Positive, False Positive, dan False Negative.',
+    subBabOutline: [
+      'Memahami Overfitting, Underfitting & Pentingnya Pembagian train_test_split',
+      'Membaca Confusion Matrix (TP, TN, FP, FN) pada Kasus Deteksi Gangguan Jaringan',
+      'Menghitung Accuracy, Precision, Recall & F1-Score Menggunakan scikit-learn Metrics',
+    ],
+    extraLabels: ['Evaluasi Model AI', 'Confusion Matrix', 'train_test_split'],
+    matchKeywords: ['evaluasi & validasi model ai', 'confusion matrix', 'train_test_split'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 11,
+    title: 'Pemrosesan Bahasa Alami (NLP Dasar) untuk Tiket IT Helpdesk',
+    focus:
+      'Menerapkan text preprocessing berupa case folding, tokenization, dan stopwords removal untuk mendeteksi kata kunci teknis serta prioritas tiket IT Helpdesk.',
+    diagramHint:
+      'Diagram pipeline NLP tiket Helpdesk: Teks Laporan Pengguna -> Case Folding & Bersihkan Tanda Baca -> Tokenization -> Stopwords Removal Bahasa Indonesia -> Ekstraksi Kata Kunci Teknis -> Skor Prioritas (Tinggi/Sedang/Rendah).',
+    subBabOutline: [
+      'Peran Natural Language Processing (NLP) dalam Otomasi Triase Tiket IT Support',
+      'Tahapan Text Preprocessing: Case Folding, Regex Cleaning, Tokenization & Stopwords',
+      'Deteksi Kata Kunci Gangguan Jaringan & Klasifikasi Prioritas Tiket Helpdesk',
+    ],
+    extraLabels: ['NLP Dasar', 'Tokenization', 'IT Helpdesk'],
+    matchKeywords: ['pemrosesan bahasa alami', 'nlp dasar', 'tiket it helpdesk'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 12,
+    title: 'Integrasi API KA Generatif untuk Asisten Troubleshooting CLI',
+    focus:
+      'Menghubungkan skrip Python ke API LLM menggunakan Environment Variable demi keamanan API Key guna membangun asisten troubleshooting CLI jaringan.',
+    diagramHint:
+      'Diagram arsitektur integrasi aman API KA Generatif: Terminal Teknisi -> Skrip Python membaca API Key dari Environment Variable (.env / os.environ, tidak di-hardcode) -> HTTPS Request ke LLM API -> Saran Perintah CLI Troubleshooting.',
+    subBabOutline: [
+      'Cara Kerja REST/SDK API Kecerdasan Artifisial Generatif & Manajemen Token',
+      'Keamanan API Key dengan Environment Variable (.env, os.getenv & .gitignore)',
+      'Membangun Asisten Troubleshooting CLI MikroTik & Linux Berbasis Python',
+    ],
+    extraLabels: ['API KA Generatif', 'Environment Variable', 'Troubleshooting CLI'],
+    matchKeywords: ['integrasi api ka generatif', 'environment variable', 'asisten troubleshooting cli'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 13,
+    title: 'Rekayasa Prompt & Output JSON untuk Konfigurasi Otomatis',
+    focus:
+      'Merancang System Instruction dan Structured Output JSON agar model AI menghasilkan konfigurasi VLAN dan kalkulasi IP Subnetting secara presisi.',
+    diagramHint:
+      'Diagram alur Rekayasa Prompt Terstruktur: System Instruction (Peran Network Engineer + Aturan Skema) + Kebutuhan Jaringan -> LLM Structured Output JSON -> Validator Skema Python -> Skrip Konfigurasi VLAN & Subnetting.',
+    subBabOutline: [
+      'Prinsip Prompt Engineering Teknis: System Instruction, Few-Shot & Constraint Jaringan',
+      'Memaksa Structured Output JSON Valid & Validasi Skema Menggunakan Python json',
+      'Otomasi Generator Konfigurasi VLAN 802.1Q & Tabel IP Subnetting Berbasis JSON',
+    ],
+    extraLabels: ['Prompt Engineering', 'Structured Output JSON', 'Otomasi VLAN'],
+    matchKeywords: ['rekayasa prompt & output json', 'structured output json', 'vlan dan ip subnetting'],
+  },
+  {
+    bookNumber: 6,
+    chapterNumber: 14,
+    title: 'Proyek Terintegrasi AI-TKJ & Diseminasi ke GitHub',
+    focus:
+      'Menggabungkan OOP, SQLite, klasifikasi gangguan/API AI, filter privasi data sensitif (redaksi IP/kredensial), serta dokumentasi dan publikasi proyek ke GitHub.',
+    diagramHint:
+      'Diagram arsitektur end-to-end Capstone AI-TKJ: Modul OOP Perangkat -> Basis Data SQLite -> Mesin Klasifikasi/API AI (dilindungi Filter Privasi PII & Kredensial) -> Pengujian & Publikasi Repositori GitHub (README, .gitignore, requirements.txt).',
+    subBabOutline: [
+      'Integrasi Arsitektur Modular: OOP Perangkat, SQLite Inventaris & Modul AI',
+      'Filter Privasi Data Sensitif (Redaksi Password, API Key & IP Internal) & Etika AI',
+      'Pengemasan Repositori Profesional (README, .gitignore, requirements.txt) & Diseminasi GitHub',
+    ],
+    extraLabels: ['Proyek Terintegrasi', 'Filter Privasi', 'GitHub'],
+    matchKeywords: ['proyek terintegrasi & diseminasi', 'publikasi proyek ke github', 'filter privasi data sensitif'],
+  },
+  // ================= BUKU 7: DASAR-DASAR TJKT FASE E - KELAS X (7 BAB KURIKULUM MERDEKA) =================
+  {
+    bookNumber: 7,
+    chapterNumber: 1,
+    title: 'Proses Bisnis dan Perencanaan Infrastruktur Jaringan TJKT',
+    focus:
+      'Alur kerja industri TJKT (ISP, Data Center, System Integrator), analisis kebutuhan pengguna, dasar perencanaan infrastruktur (topologi, BoQ/RAB), siklus PDCA, dan SLA layanan.',
+    diagramHint:
+      'Diagram alur proses bisnis proyek jaringan TJKT dari Survei Kebutuhan Pengguna -> Desain Topologi & Estimasi BoQ/RAB -> Instalasi & Commissioning -> Pemeliharaan Berkelanjutan (PDCA & SLA).',
+    subBabOutline: [
+      'Alur Kerja Industri TJKT dan Ekosistem Layanan Telekomunikasi',
+      'Analisis Kebutuhan Pengguna, Site Survey, dan Perencanaan Infrastruktur',
+      'Penyusunan BoQ/RAB Dasar, Siklus Mutu PDCA, dan Standar SLA Pelanggan',
+    ],
+    extraLabels: ['Proses Bisnis TJKT', 'Perencanaan Jaringan', 'SLA', 'PDCA'],
+    matchKeywords: ['proses bisnis dan perencanaan infrastruktur jaringan tjkt'],
+  },
+  {
+    bookNumber: 7,
+    chapterNumber: 2,
+    title: 'Perkembangan Teknologi Jaringan dan Telekomunikasi Modern',
+    focus:
+      'Transisi jaringan dedicated ke converged (NGN/All-IP), evolusi seluler 3G/4G/5G, media transmisi VSAT, microwave link, fiber optic, WLAN (Wi-Fi 5/6), hingga IoT dan cloud computing.',
+    diagramHint:
+      'Diagram evolusi arsitektur jaringan dari Dedicated terpisah (suara/data/video) menuju Converged Network berbasis IP yang menghubungkan 5G, Fiber Optic, Microwave Link, VSAT, WLAN, IoT, dan Cloud Computing.',
+    subBabOutline: [
+      'Transisi Jaringan Dedicated ke Converged Network Berbasis IP',
+      'Media Komunikasi Modern: 3G/4G/5G, VSAT, Microwave Link, Fiber Optic & WLAN',
+      'Implementasi Internet of Things (IoT) dan Arsitektur Cloud Computing (IaaS/PaaS/SaaS)',
+    ],
+    extraLabels: ['Teknologi Telekomunikasi', '5G', 'Fiber Optic', 'IoT', 'Cloud Computing'],
+    matchKeywords: ['perkembangan teknologi jaringan dan telekomunikasi modern'],
+  },
+  {
+    bookNumber: 7,
+    chapterNumber: 3,
+    title: 'Perangkat Keras Komputer, Sistem Operasi, Data Center dan LAN/MAN/WAN',
+    focus:
+      'Pengenalan komponen komputer, prosedur perakitan PC & diagnostik POST, instalasi sistem operasi (UEFI/GPT & driver), perangkat keras data center (rack, server, UPS, PDU, RAID), serta arsitektur LAN/MAN/WAN.',
+    diagramHint:
+      'Diagram arsitektur perangkat keras dari komponen PC & proses boot UEFI/OS menuju perangkat keras Data Center (Rack Server, UPS, PDU, Core Switch) dan skala jaringan LAN, MAN, hingga WAN.',
+    subBabOutline: [
+      'Komponen Komputer, Prosedur Perakitan PC Aman & Diagnostik BIOS/UEFI POST',
+      'Instalasi Sistem Operasi, Partisi GPT/MBR, Driver & Utilitas Dasar',
+      'Perangkat Keras Data Center (Rack, UPS, PDU, RAID) dan Skala Jaringan LAN/MAN/WAN',
+    ],
+    extraLabels: ['Perangkat Keras', 'Perakitan PC', 'Data Center', 'LAN MAN WAN'],
+    matchKeywords: ['perangkat keras komputer, sistem operasi, data center dan lan/man/wan'],
+  },
+  {
+    bookNumber: 7,
+    chapterNumber: 4,
+    title: 'Pengalamatan TCP/IP (IPv4/IPv6), Layanan Jaringan dan Keamanan Informasi',
+    focus:
+      'Konsep model TCP/IP & OSI, pengalamatan IPv4 & subnetting CIDR dasar, pengenalan IPv6, layanan jaringan inti (DHCP, DNS, HTTP/HTTPS, SSH), serta dasar keamanan informasi (CIA Triad, autentikasi, firewall, enkripsi).',
+    diagramHint:
+      'Diagram lapisan model TCP/IP beserta struktur alamat IPv4 CIDR vs IPv6, alur paket layanan DHCP/DNS/HTTPS, dan perisai dasar keamanan informasi CIA Triad (Confidentiality, Integrity, Availability).',
+    subBabOutline: [
+      'Arsitektur Model TCP/IP, Pengalamatan IPv4/CIDR Dasar, dan Pengenalan IPv6',
+      'Cara Kerja Layanan Jaringan Esensial (DHCP, DNS, HTTP/HTTPS, dan SSH)',
+      'Dasar Keamanan Informasi: CIA Triad, Ancaman Umum, Firewall, dan Enkripsi',
+    ],
+    extraLabels: ['TCP/IP', 'IPv4 IPv6', 'Layanan Jaringan', 'Keamanan Informasi'],
+    matchKeywords: ['pengalamatan tcp/ip (ipv4/ipv6), layanan jaringan dan keamanan informasi'],
+  },
+  {
+    bookNumber: 7,
+    chapterNumber: 5,
+    title: 'Jenis, Penggunaan dan Pemeliharaan Alat Ukur Jaringan Telekomunikasi',
+    focus:
+      'Jenis, fungsi, prosedur penggunaan, pembacaan hasil, dan pemeliharaan alat ukur jaringan tembaga, nirkabel, dan optik: LAN Cable Tester, Multimeter, Earth Tester, OPM, OLS, VFL, OTDR, Wi-Fi Analyzer, dan iPerf3.',
+    diagramHint:
+      'Diagram klasifikasi alat ukur TJKT berdasarkan media: Tembaga & Kelistrikan (LAN Tester, Multimeter, Earth Tester), Serat Optik (VFL, OPM, OLS, OTDR), dan Nirkabel/Performa (Wi-Fi Analyzer, iPerf3) lengkap dengan alur kalibrasi.',
+    subBabOutline: [
+      'Alat Ukur Jaringan Tembaga & Kelistrikan (LAN Tester, Multimeter, Earth Tester)',
+      'Alat Ukur Serat Optik & Nirkabel (VFL, OPM, OLS, OTDR, Wi-Fi Analyzer, iPerf3)',
+      'Prosedur Kalibrasi, K3 Laser Optik, Pembersihan Konektor & Pemeliharaan Alat Ukur',
+    ],
+    extraLabels: ['Alat Ukur Jaringan', 'OPM OTDR', 'LAN Tester', 'Kalibrasi'],
+    matchKeywords: ['jenis, penggunaan dan pemeliharaan alat ukur jaringan telekomunikasi'],
+  },
+  {
+    bookNumber: 7,
+    chapterNumber: 6,
+    title: 'K3LH, Pencegahan Risiko Kerja di Ketinggian dan Budaya Kerja 5R',
+    focus:
+      'Prinsip Keselamatan dan Kesehatan Kerja serta Lingkungan Hidup (K3LH), perlindungan ESD dan kelistrikan, pencegahan risiko kerja di ketinggian (≥ 1,8 m, full body harness, APD menara), rambu K3 & APAR CO2, serta kedisiplinan bengkel 5R/5S.',
+    diagramHint:
+      'Diagram terpadu K3LH Bengkel TJKT & Kerja di Ketinggian (APD Full Body Harness, Lanyard, Helm, ESD Wrist Strap, APAR CO2) terhubung dengan siklus 5R (Ringkas, Rapi, Resik, Rawat, Rajin).',
+    subBabOutline: [
+      'Prinsip K3LH Bengkel TJKT, Proteksi Listrik/ESD, Rambu K3, dan APAR Kelas C/CO2',
+      'Pencegahan Risiko Kerja di Ketinggian (Menara BTS/Tiang Optik, APD & Full Body Harness)',
+      'Penerapan Budaya Kerja 5R/5S (Ringkas, Rapi, Resik, Rawat, Rajin) dan Pengelolaan E-Waste',
+    ],
+    extraLabels: ['K3LH', 'Kerja di Ketinggian', 'Budaya Kerja 5R', 'APD'],
+    matchKeywords: ['k3lh, pencegahan risiko kerja di ketinggian dan budaya kerja 5r'],
+  },
+  {
+    bookNumber: 7,
+    chapterNumber: 7,
+    title: 'Profesi Industri, Sertifikasi Kompetensi dan Kewirausahaan TJKT',
+    focus:
+      'Eksplorasi job profile bidang TJKT (Network Technician, NOC Engineer, SysAdmin, Fiber Technician, Cyber Security Analyst), jalur sertifikasi kompetensi (BNSP/KKNI, MTCNA, CCNA), peluang usaha (RT/RW Net legal bermitra ISP, layanan hotspot/maintenance), dan simulasi proyek Business Model Canvas (BMC).',
+    diagramHint:
+      'Diagram peta karier & kewirausahaan TJKT: Job Profile Industri + Jalur Sertifikasi (BNSP/MTCNA/CCNA) bercabang menuju Peluang Usaha Legal (Reseller ISP/Hotspot/IT Support) dan Kerangka 9 Blok Business Model Canvas (BMC).',
+    subBabOutline: [
+      'Eksplorasi Job Profile Industri TJKT dan Peta Sertifikasi Kompetensi (BNSP, MTCNA, CCNA)',
+      'Peluang Usaha Bidang TJKT: Layanan Hotspot, Maintenance Jaringan & Kemitraan ISP Legal',
+      'Simulasi Proyek Kewirausahaan TJKT dengan Business Model Canvas (BMC) & Etika Profesi',
+    ],
+    extraLabels: ['Profesi TJKT', 'Sertifikasi Kompetensi', 'Kewirausahaan', 'BMC'],
+    matchKeywords: ['profesi industri, sertifikasi kompetensi dan kewirausahaan tjkt'],
+  },
+  // ================= BUKU 8: KKA FASE F VERSI UMUM - SMA/MA/SMK/MAK (6 BAB ELEMEN & KOMPETENSI INTI) =================
+  {
+    bookNumber: 8,
+    chapterNumber: 1,
+    title: 'Berpikir Komputasional dan Prediksi Berbasis Logika serta Model',
+    focus:
+      'Pemecahan masalah kompleks di masyarakat melalui dekomposisi, pengenalan pola, abstraksi, dan perancangan algoritma, serta melakukan prediksi berbasis logika proposisional, pohon keputusan, dan pemodelan kuantitatif.',
+    diagramHint:
+      'Diagram alur Berpikir Komputasional untuk Masalah Kompleks Masyarakat: Identifikasi Masalah -> Dekomposisi & Pengenalan Pola -> Abstraksi Fitur -> Pemodelan Logika/Prediksi -> Evaluasi & Solusi Terukur.',
+    subBabOutline: [
+      'Pemecahan Masalah Kompleks di Masyarakat dengan 4 Pilar Berpikir Komputasional',
+      'Penalaran Logika, Representasi Masalah, dan Konstruksi Model Prediksi Sederhana',
+      'Studi Kasus Pemodelan Prediksi (Lalu Lintas, Energi & Layanan Publik) serta Validasi Keputusan',
+    ],
+    extraLabels: ['Berpikir Komputasional', 'Pemodelan Prediksi', 'Logika'],
+    matchKeywords: ['berpikir komputasional dan prediksi berbasis logika serta model'],
+  },
+  {
+    bookNumber: 8,
+    chapterNumber: 2,
+    title: 'Literasi Digital Tingkat Lanjut dan Kolaborasi Manusia–KA',
+    focus:
+      'Produksi, penyuntingan, dan penyebaran konten digital tingkat lanjut untuk mendukung pengembangan aplikasi dan sistem KA, mencakup alur kolaborasi kreatif manusia–KA, kurasi informasi, verifikasi fakta, dan dokumentasi digital.',
+    diagramHint:
+      'Diagram alur kerja Literasi Digital Tingkat Lanjut: Riset & Kurasi Sumber -> Co-Creation Manusia & KA -> Penyuntingan Kritis, Verifikasi Fakta & Aksesibilitas -> Publikasi Multi-Platform & Dokumentasi Aplikasi.',
+    subBabOutline: [
+      'Strategi Produksi dan Penyebaran Konten Digital Tingkat Lanjut untuk Proyek Aplikasi & KA',
+      'Alur Kolaborasi Manusia–KA dalam Penulisan, Desain, dan Penyuntingan Konten Kritis',
+      'Verifikasi Fakta, Deteksi Konten Sintetis/Deepfake, dan Standar Dokumentasi Digital',
+    ],
+    extraLabels: ['Literasi Digital', 'Kolaborasi Manusia-KA', 'Konten Digital'],
+    matchKeywords: ['literasi digital tingkat lanjut dan kolaborasi manusia–ka'],
+  },
+  {
+    bookNumber: 8,
+    chapterNumber: 3,
+    title: 'Algoritma Pemrograman, OOP, Engineering Process dan Aplikasi/IoT',
+    focus:
+      'Perancangan algoritma efisien, penerapan Object-Oriented Programming (OOP: class, object, enkapsulasi, pewarisan, polimorfisme), pelaksanaan engineering process (analisis kebutuhan, desain, implementasi, pengujian, iterasi), serta pembangunan aplikasi kompleks atau perangkat IoT.',
+    diagramHint:
+      'Diagram arsitektur OOP & Engineering Process: Siklus Engineering (Analisis -> Desain UML -> Coding OOP -> Testing -> Iterasi) terhubung dengan Modul Class/Object Aplikasi dan Node Sensor/Aktuator IoT.',
+    subBabOutline: [
+      'Perancangan Algoritma Modular dan Pilar Object-Oriented Programming (OOP) di Python',
+      'Penerapan Engineering Process dalam Pengembangan Perangkat Lunak Terstruktur',
+      'Membangun Aplikasi Kompleks dan Integrasi Perangkat IoT (Sensor, Aktuator & Protokol Data)',
+    ],
+    extraLabels: ['Algoritma Pemrograman', 'OOP', 'Engineering Process', 'IoT'],
+    matchKeywords: ['algoritma pemrograman, oop, engineering process dan aplikasi/iot'],
+  },
+  {
+    bookNumber: 8,
+    chapterNumber: 4,
+    title: 'Analisis Data, Data Encoding, Integrasi Basis Data dan Big Data',
+    focus:
+      'Teknik persiapan dan data encoding (label encoding, one-hot encoding, normalisasi fitur), integrasi basis data relasional (SQLite/SQL CRUD) ke dalam aplikasi, serta pemahaman konsep big data (mahadata: karakteristik 5V, penyimpanan terdistribusi, dan alur analitik).',
+    diagramHint:
+      'Diagram pipeline Analisis Data & Big Data: Sumber Data Mentah (Terstruktur & Tak Terstruktur) -> Data Cleaning & Encoding (Label/One-Hot) -> Integrasi Basis Data SQLite/SQL -> Konsep Big Data 5V & Visualisasi Insight.',
+    subBabOutline: [
+      'Pembersihan Data dan Teknik Data Encoding (Label Encoding, One-Hot Encoding & Skalasi)',
+      'Perancangan dan Integrasi Basis Data Relasional (SQLite/SQL CRUD) dalam Aplikasi',
+      'Konsep Big Data (Mahadata 5V), Ekosistem Pengolahan Skala Besar & Analisis Insight',
+    ],
+    extraLabels: ['Analisis Data', 'Data Encoding', 'Basis Data', 'Big Data'],
+    matchKeywords: ['analisis data, data encoding, integrasi basis data dan big data'],
+  },
+  {
+    bookNumber: 8,
+    chapterNumber: 5,
+    title: 'Pemrograman KA, Machine Learning/NLP, Rekayasa Model dan LLM',
+    focus:
+      'Konsep dasar pemrograman KA, penggunaan library KA populer (Python, scikit-learn, NLP), machine learning dan Natural Language Processing (NLP), rekayasa model (splitting, evaluasi metrik, tuning), serta arsitektur, cara kerja (tokenisasi, embedding, attention/Transformer), dan aplikasi Large Language Model (LLM).',
+    diagramHint:
+      'Diagram arsitektur Pemrograman KA & LLM: Dataset -> Pipeline ML/NLP (Library Python & Rekayasa Model) dan Alur Kerja LLM (Prompt -> Tokenisasi -> Embedding -> Transformer Self-Attention -> Generasi Respons & Evaluasi).',
+    subBabOutline: [
+      'Pemrograman KA dengan Library Populer, Alur Machine Learning & Natural Language Processing (NLP)',
+      'Rekayasa Model KA: Feature Engineering, Evaluasi Metrik, Overfitting & Hyperparameter Tuning',
+      'Dasar, Arsitektur Transformer, Cara Kerja, dan Integrasi Aplikasi Large Language Model (LLM)',
+    ],
+    extraLabels: ['Pemrograman KA', 'Machine Learning', 'NLP', 'LLM'],
+    matchKeywords: ['pemrograman ka, machine learning/nlp, rekayasa model dan llm'],
+  },
+  {
+    bookNumber: 8,
+    chapterNumber: 6,
+    title: 'Literasi KA, Keamanan Data dan Etika Pengembang Berpusat pada Manusia',
+    focus:
+      'Analisis dampak KA terhadap ketenagakerjaan dan sektor sosial-ekonomi, prinsip keamanan dan privasi data (anonimisasi, perlindungan kredensial/API key, regulasi PDP), serta kepatuhan pada prinsip human-centered AI, hak cipta/HAKI, mitigasi bias algoritmik, dan tanggung jawab pengembang.',
+    diagramHint:
+      'Diagram tata kelola Literasi & Etika KA: 4 Pilar Human-Centered AI (Transparansi, Keadilan/Anti-Bias, Keamanan & Privasi Data, Hak Cipta/Akuntabilitas) yang membimbing Dampak Ketenagakerjaan dan Tanggung Jawab Pengembang.',
+    subBabOutline: [
+      'Dampak Kecerdasan Artifisial terhadap Ketenagakerjaan, Industri, dan Transformasi Profesi',
+      'Keamanan Data, Privasi Pengguna (UU PDP), Redaksi Data Sensitif, dan Pencegahan Kebocoran',
+      'Prinsip Human-Centered AI, Hak Cipta & HAKI Konten KA, Mitigasi Bias, dan Tanggung Jawab Pengembang',
+    ],
+    extraLabels: ['Etika KA', 'Keamanan Data', 'Human-Centered AI', 'Hak Cipta'],
+    matchKeywords: ['literasi ka, keamanan data dan etika pengembang berpusat pada manusia'],
+  },
 ];
 
 export const TJKT_FASE_F_CATALOG: FaseFCatalogChapter[] = RAW_FASE_F_CHAPTERS.map((seed) => {
   const book = TJKT_FASE_F_BOOKS.find((b) => b.bookNumber === seed.bookNumber)!;
+  const isFaseE = book.phase === 'fase_e';
+  const faseLabel = isFaseE ? 'Fase E' : 'Fase F';
+  const gradeShort = book.gradeLabel.replace(/^Fase [EF]\s*·\s*/i, '');
+
   return {
-    id: `fase-f-b${seed.bookNumber}-bab-${seed.chapterNumber}`,
+    id: isFaseE
+      ? `fase-e-b${seed.bookNumber}-bab-${seed.chapterNumber}`
+      : `fase-f-b${seed.bookNumber}-bab-${seed.chapterNumber}`,
+    phase: book.phase,
     bookNumber: seed.bookNumber,
     bookTitle: book.title,
     chapterNumber: seed.chapterNumber,
     nomorBab: `Bab ${seed.chapterNumber}`,
     title: seed.title,
     focus: seed.focus,
-    mapel: `${book.title} (Fase F ${book.gradeLabel.replace('Fase F · ', '')})`,
+    mapel: isFaseE
+      ? `Dasar-Dasar TJKT (Fase E · Kelas X)`
+      : seed.bookNumber === 8
+      ? `KKA Fase F - Versi Umum (SMA/MA/SMK/MAK)`
+      : `${book.title} (${faseLabel} ${gradeShort})`,
     primaryLabel: book.primaryLabel,
     labels: Array.from(
       new Set([book.primaryLabel, ...book.extraLabels, ...(seed.extraLabels || [])])
     ),
-    kdPengetahuan: `Memahami konsep, prinsip kerja, dan standar teknis ${seed.title.toLowerCase()} pada fase F TJKT.`,
-    kdKeterampilan: `Merancang, mengonfigurasi, menguji, serta mendokumentasikan praktik ${seed.title.toLowerCase()} sesuai SOP industri.`,
+    kdPengetahuan: `Memahami konsep, prinsip kerja, dan standar teknis ${seed.title.toLowerCase()} pada ${faseLabel} ${
+      seed.bookNumber === 8
+        ? 'KKA Umum (SMA/MA/SMK/MAK)'
+        : seed.bookNumber === 6
+        ? 'KKA TKJ'
+        : isFaseE
+        ? 'Dasar-Dasar TJKT (Kelas X)'
+        : 'TJKT'
+    }.`,
+    kdKeterampilan: `Merancang, mengimplementasikan, menguji, serta mendokumentasikan praktik ${seed.title.toLowerCase()} sesuai SOP industri dan etika pengembangan.`,
     diagramHint: seed.diagramHint,
     subBabOutline: seed.subBabOutline,
     legacyMatchIds: seed.legacyMatchIds,
@@ -879,7 +1403,7 @@ export const TJKT_FASE_F_CATALOG: FaseFCatalogChapter[] = RAW_FASE_F_CHAPTERS.ma
   };
 });
 
-export function getBookMeta(bookNumber: 1 | 2 | 3 | 4 | 5): FaseFBookMeta {
+export function getBookMeta(bookNumber: FaseFBookNumber): FaseFBookMeta {
   return TJKT_FASE_F_BOOKS.find((b) => b.bookNumber === bookNumber) || TJKT_FASE_F_BOOKS[0];
 }
 
@@ -893,6 +1417,17 @@ export function matchCatalogItemToPost(
   if (directById) return directById;
 
   const targetTitle = item.title.toLowerCase().trim();
+
+  // For Book 7 (Fase E new book edition) and Book 8 (KKA Fase F Versi Umum),
+  // use strict ID or exact title match so they never collide with legacy seed posts or Book 6 (KKA TKJ).
+  if (item.phase === 'fase_e' || item.bookNumber === 8) {
+    const byExactTitle = posts.find((p) => {
+      const postTitle = String(p.meta.judul_bab || '').toLowerCase().trim();
+      return Boolean(postTitle && postTitle === targetTitle);
+    });
+    return byExactTitle || null;
+  }
+
   const byTitle = posts.find((p) => {
     const postTitle = String(p.meta.judul_bab || '').toLowerCase().trim();
     if (!postTitle) return false;
@@ -914,6 +1449,14 @@ function escapeXmlText(val: string): string {
 
 export function buildCatalogBlueprintSvg(item: FaseFCatalogChapter): string {
   const book = getBookMeta(item.bookNumber);
+  const phaseTag =
+    item.phase === 'fase_e'
+      ? 'Fase E (Kelas X) TJKT'
+      : item.bookNumber === 8
+      ? 'Fase F KKA Umum (SMA/MA/SMK/MAK)'
+      : item.bookNumber === 6
+      ? 'Fase F KKA TKJ'
+      : 'Fase F TJKT';
   const safeTitle = escapeXmlText(item.title.slice(0, 62));
   const safeBook = escapeXmlText(`BUKU ${item.bookNumber} // ${item.bookTitle.toUpperCase()}`);
   const safeSubA = escapeXmlText(item.subBabOutline[0].slice(0, 32));
@@ -955,12 +1498,20 @@ export function buildCatalogBlueprintSvg(item: FaseFCatalogChapter): string {
   <text x="564" y="182" fill="var(--cov-muted, #94a3b8)" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="11">${safeSubC}</text>
 
   <rect x="40" y="268" width="720" height="54" rx="8" fill="${accent}" fill-opacity="0.08" stroke="var(--cov-grid, rgba(148,163,184,0.3))" stroke-width="1"></rect>
-  <text x="56" y="290" fill="var(--cov-text, #f8fafc)" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="12" font-weight="700">Fokus Kompetensi Fase F TJKT:</text>
+  <text x="56" y="290" fill="var(--cov-text, #f8fafc)" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="12" font-weight="700">Fokus Kompetensi ${escapeXmlText(phaseTag)}:</text>
   <text x="56" y="308" fill="var(--cov-muted, #94a3b8)" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="11">${escapeXmlText(item.focus.slice(0, 95))}</text>
 </svg>`;
 }
 
 export function buildStarterPostFromCatalogItem(item: FaseFCatalogChapter): ErlanggaCmsPost {
+  const phaseLabel =
+    item.phase === 'fase_e'
+      ? 'Fase E (Kelas X) TJKT'
+      : item.bookNumber === 8
+      ? 'Fase F KKA Umum (SMA/MA/SMK/MAK)'
+      : item.bookNumber === 6
+      ? 'Fase F KKA TKJ'
+      : 'Fase F TJKT';
   return {
     id: item.id,
     blogger_post_id: '',
@@ -974,17 +1525,17 @@ export function buildStarterPostFromCatalogItem(item: FaseFCatalogChapter): Erla
       kd_pengetahuan: item.kdPengetahuan,
       kd_keterampilan: item.kdKeterampilan,
       labels: item.labels,
-      seo_description: `${item.title} (${item.bookTitle} Fase F TJKT): ${item.focus}`,
+      seo_description: `${item.title} (${item.bookTitle} ${phaseLabel}): ${item.focus}`,
     },
     pendahuluan: {
-      teks_pengantar: `Pada ${item.nomorBab} mata pelajaran ${item.bookTitle} (Fase F TJKT), peserta didik mempelajari topik "${item.title}" dengan fokus utama: ${item.focus}`,
-      pertanyaan_pemantik: `Mengapa penguasaan ${item.title.toLowerCase()} sangat krusial saat merancang atau mengoperasikan jaringan komputer berskala produksi?`,
+      teks_pengantar: `Pada ${item.nomorBab} mata pelajaran ${item.bookTitle} (${phaseLabel}), peserta didik mempelajari topik "${item.title}" dengan fokus utama: ${item.focus}`,
+      pertanyaan_pemantik: `Mengapa penguasaan ${item.title.toLowerCase()} sangat krusial saat merancang, mengoperasikan, atau berkarier di bidang jaringan komputer dan telekomunikasi?`,
     },
     sub_bab: item.subBabOutline.map((judulSub, idx) => ({
       kode_sub: String.fromCharCode(65 + idx),
       judul_sub: judulSub,
       uraian_html: `<p><strong>${judulSub}</strong> membahas aspek teknis inti dari <em>${item.title}</em> (${item.focus}). Uraikan prosedur, parameter standar, serta contoh implementasi nyata di bengkel TJKT maupun industri.</p>`,
-      info_tik: `Standar industri TJKT mewajibkan dokumentasi parameter konfigurasi dan pengujian berulang sebelum sistem diaktifkan di jaringan produksi.`,
+      info_tik: `Standar industri TJKT mewajibkan dokumentasi parameter kerja, prosedur K3LH, dan pengujian terukur sebelum sistem dioperasikan.`,
       arti_kata: [
         {
           istilah: item.title.split(' ')[0] || 'Parameter',
@@ -993,7 +1544,7 @@ export function buildStarterPostFromCatalogItem(item: FaseFCatalogChapter): Erla
       ],
       contoh_soal: {
         soal: `Jelaskan langkah verifikasi utama pada tahap "${judulSub}" dalam proyek ${item.title}.`,
-        penyelesaian: `Lakukan pengecekan kondisi awal, terapkan konfigurasi sesuai standar SOP, lalu uji konektivitas dan catat hasilnya pada log praktik.`,
+        penyelesaian: `Lakukan pengecekan kondisi awal, terapkan prosedur sesuai standar SOP industri TJKT, lalu uji hasilnya dan catat pada log praktik.`,
       },
       zona_aktivitas: {
         uji_pengetahuan: [`Ringkas kembali konsep utama ${judulSub} dengan bahasa teknis Anda sendiri.`],
@@ -1002,15 +1553,15 @@ export function buildStarterPostFromCatalogItem(item: FaseFCatalogChapter): Erla
       },
     })),
     rangkuman: [
-      `${item.title} merupakan bagian inti dari ${item.bookTitle} pada Kurikulum Merdeka Fase F TJKT.`,
+      `${item.title} merupakan bagian inti dari ${item.bookTitle} pada Kurikulum Merdeka ${phaseLabel}.`,
       `Fokus kompetensi bab ini meliputi: ${item.focus}`,
-      `Pengujian terukur dan dokumentasi rapi menjadi syarat kelulusan praktik di lingkungan industri.`,
+      `Pengujian terukur, kedisiplinan K3LH/5R, dan dokumentasi rapi menjadi syarat kelulusan praktik di lingkungan industri.`,
     ],
     ulangan_akhir: {
       pilihan_ganda: [
         {
           nomor: 1,
-          pertanyaan: `Tujuan utama mempelajari ${item.title} pada kompetensi keahlian TJKT Fase F adalah...`,
+          pertanyaan: `Tujuan utama mempelajari ${item.title} pada kompetensi keahlian ${phaseLabel} adalah...`,
           opsi: [
             item.focus,
             'Mengganti seluruh kabel jaringan dengan kabel listrik bertegangan tinggi',

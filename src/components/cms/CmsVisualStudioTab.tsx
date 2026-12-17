@@ -12,6 +12,7 @@ import {
 import { compressImageOnCanvas, type CompressedCanvasImage } from '../../utils/canvasImageProcessor';
 import { uploadImageToDriveViaAppsScript, isValidAppsScriptUrl } from '../../utils/appsScriptSync';
 import { sanitizeTheorySvg } from '../../utils/svgSanitizer';
+import { authorizedFetch } from '../../firebase/firebaseClient';
 import {
   Wand2,
   Code2,
@@ -133,7 +134,7 @@ export const CmsVisualStudioTab: React.FC<CmsVisualStudioTabProps> = ({
 
     setIsGeneratingSvg(true);
     try {
-      const response = await fetch('/api/svg-theory', {
+      const response = await authorizedFetch('/api/svg-theory', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -226,7 +227,7 @@ export const CmsVisualStudioTab: React.FC<CmsVisualStudioTabProps> = ({
     setDriveUploadSuccessUrl(null);
     setIsGeneratingRaster(true);
     try {
-      const resp = await fetch('/api/cms/generate-raster-image', {
+      const resp = await authorizedFetch('/api/cms/generate-raster-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: rasterPrompt.trim(), aspectRatio: rasterAspect }),

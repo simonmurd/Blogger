@@ -2,18 +2,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
+  AdaptivePacingDecision,
   AgentDelegationLog,
   AgentQueueControlState,
   AgentQueueJob,
   AgentQueueTaskType,
+  DivisionProgressState,
+  EditorialHandoffReport,
   ErlanggaCmsPost,
 } from '../src/types/erlanggaCms.ts';
+import {
+  TJKT_FASE_F_CATALOG,
+  matchCatalogItemToPost,
+} from '../src/data/tjktFaseFCatalog.ts';
+import { auditFaseEBab1To7 } from '../src/data/tjktFaseECatalog.ts';
 import {
   buildProBloggerAuditReport,
   evaluateFiveGateQc,
   scanChaptersBelow100,
 } from '../src/utils/cmsQaAudit.ts';
+import { decideAdaptiveQueuePacing } from './adaptivePacingController.ts';
 import { runMultiAgentOrchestration } from './agentOrchestrator.ts';
+import { sharedAiKeyPool } from './aiKeyPool.ts';
+import { createInitialDivisionStates } from './editorialHandoffTracker.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,6 +43,8 @@ export interface PersistedAgentQueueStore {
   chapterSnapshots: Record<string, ErlanggaCmsPost>;
   pendingFirestoreSyncChapterIds: string[];
   recentBackgroundLogs: Array<Omit<AgentDelegationLog, 'ownerUid'>>;
+  recentHandoffs: Array<Omit<EditorialHandoffReport, 'ownerUid'>>;
+  divisionProgress: DivisionProgressState[];
   disabledKeySlots: string[];
   allowCrossProviderFailover: boolean;
   updatedAtIso: string;
@@ -44,8 +57,12 @@ export interface BatchProcessResult {
   processedJobs: AgentQueueJob[];
   updatedPosts: ErlanggaCmsPost[];
   newLogs: Array<Omit<AgentDelegationLog, 'ownerUid'>>;
+  newHandoffs: Array<Omit<EditorialHandoffReport, 'ownerUid'>>;
+  divisionProgress: DivisionProgressState[];
   control: AgentQueueControlState;
   remainingQueuedCount: number;
+  adaptivePacing?: AdaptivePacingDecision;
+  nextRecommendedDelaySeconds?: number;
   summary: string;
 }
 
@@ -64,6 +81,8 @@ function createDefaultStore(): PersistedAgentQueueStore {
     chapterSnapshots: {},
     pendingFirestoreSyncChapterIds: [],
     recentBackgroundLogs: [],
+    recentHandoffs: [],
+    divisionProgress: createInitialDivisionStates(),
     disabledKeySlots: [],
     allowCrossProviderFailover: true,
     updatedAtIso: new Date().toISOString(),
@@ -187,6 +206,13 @@ export class BackgroundAgentQueueEngine {
         recentBackgroundLogs: Array.isArray(parsed.recentBackgroundLogs)
           ? parsed.recentBackgroundLogs.slice(0, 80)
           : [],
+        recentHandoffs: Array.isArray(parsed.recentHandoffs)
+          ? parsed.recentHandoffs.slice(0, 80)
+          : [],
+        divisionProgress:
+          Array.isArray(parsed.divisionProgress) && parsed.divisionProgress.length > 0
+            ? parsed.divisionProgress
+            : base.divisionProgress,
         disabledKeySlots: Array.isArray(parsed.disabledKeySlots)
           ? parsed.disabledKeySlots.map(String)
           : [],
@@ -215,6 +241,8 @@ export class BackgroundAgentQueueEngine {
     recoveredStaleCount: number;
     pendingChapters: ErlanggaCmsPost[];
     recentBackgroundLogs: Array<Omit<AgentDelegationLog, 'ownerUid'>>;
+    recentHandoffs: Array<Omit<EditorialHandoffReport, 'ownerUid'>>;
+    divisionProgress: DivisionProgressState[];
   } {
     const store = this.loadStore();
     const recovery = recoverStaleRunningJobsInStore(store);
@@ -232,6 +260,8 @@ export class BackgroundAgentQueueEngine {
       recoveredStaleCount: recovery.recoveredCount,
       pendingChapters,
       recentBackgroundLogs: store.recentBackgroundLogs.slice(0, 40),
+      recentHandoffs: store.recentHandoffs.slice(0, 40),
+      divisionProgress: store.divisionProgress,
     };
   }
 
@@ -440,11 +470,13 @@ export class BackgroundAgentQueueEngine {
   async processNextBatch(params: {
     triggerSource: string;
     batchSize?: number;
+    forceRun?: boolean;
     svgSystemInstruction: string;
     scopeSvgDefsIds: (svg: string) => string;
     latestPosts?: ErlanggaCmsPost[];
     disabledKeySlots?: string[];
     allowCrossProviderFailover?: boolean;
+    pacingEvaluator?: typeof decideAdaptiveQueuePacing;
   }): Promise<BatchProcessResult> {
     if (this.isProcessingBatch) {
       const snap = this.getStateSnapshot();
@@ -455,8 +487,11 @@ export class BackgroundAgentQueueEngine {
         processedJobs: [],
         updatedPosts: [],
         newLogs: [],
+        newHandoffs: [],
+        divisionProgress: snap.divisionProgress,
         control: snap.control,
         remainingQueuedCount: snap.jobs.filter((j) => j.status === 'queued').length,
+        nextRecommendedDelaySeconds: snap.control.recommendedDelaySeconds ?? 300,
         summary: 'Batch dilewati karena pekerja latar belakang sedang aktif.',
       };
     }
@@ -493,18 +528,15 @@ export class BackgroundAgentQueueEngine {
           processedJobs: [],
           updatedPosts: [],
           newLogs: recovery.recoveryLogs,
+          newHandoffs: [],
+          divisionProgress: store.divisionProgress,
           control: store.control,
           remainingQueuedCount: store.jobs.filter((j) => j.status === 'queued' || j.status === 'paused').length,
+          nextRecommendedDelaySeconds: store.control.recommendedDelaySeconds ?? 600,
           summary: 'Antrean sedang dijeda (paused).',
         };
       }
 
-      const maxBatch = Math.max(
-        1,
-        Math.min(3, Math.trunc(Number(params.batchSize ?? store.control.batchSize ?? 1)))
-      );
-
-      // If no queued jobs exist, auto-seed 1 lowest-score chapter if snapshots exist and cron triggered? No: stay explicit unless queued jobs exist!
       const queuedCandidates = sortQueueJobs(store.jobs).filter((j) => j.status === 'queued');
       if (queuedCandidates.length === 0) {
         const nowIso = new Date().toISOString();
@@ -522,17 +554,128 @@ export class BackgroundAgentQueueEngine {
           processedJobs: [],
           updatedPosts: [],
           newLogs: recovery.recoveryLogs,
+          newHandoffs: [],
+          divisionProgress: store.divisionProgress,
           control: store.control,
           remainingQueuedCount: 0,
+          nextRecommendedDelaySeconds: store.control.recommendedDelaySeconds ?? 600,
           summary: store.control.lastBatchSummary,
         };
       }
 
-      const targetJobs = queuedCandidates.slice(0, maxBatch);
+      // 3. Respect adaptive pacing cooldown window for automated cron/scheduler ticks
+      const isAutomatedTrigger = /cron|apps_script|github|scheduler/i.test(params.triggerSource);
+      if (isAutomatedTrigger && !params.forceRun && store.control.nextAllowedRunAt) {
+        const nextAllowedMs = Date.parse(store.control.nextAllowedRunAt);
+        const nowMs = Date.now();
+        if (Number.isFinite(nextAllowedMs) && nextAllowedMs > nowMs + 5_000) {
+          const remainingSec = Math.ceil((nextAllowedMs - nowMs) / 1000);
+          const modeLabel = store.control.pacingMode || 'normal';
+          const skipSummary = `Ritme adaptif (${modeLabel}) masih dalam jeda aman (${remainingSec} detik lagi hingga ${store.control.nextAllowedRunAt}).`;
+          this.saveStore(store);
+          return {
+            executed: false,
+            skippedReason: skipSummary,
+            recoveredStaleCount: recovery.recoveredCount,
+            processedJobs: [],
+            updatedPosts: [],
+            newLogs: recovery.recoveryLogs,
+            newHandoffs: [],
+            divisionProgress: store.divisionProgress,
+            control: store.control,
+            remainingQueuedCount: queuedCandidates.length,
+            nextRecommendedDelaySeconds: remainingSec,
+            summary: skipSummary,
+          };
+        }
+      }
+
+      // 4. Evaluate adaptive work pacing via Gemini API (bounded by server safety guardrails)
+      const disabledSet = new Set(store.disabledKeySlots || []);
+      const workforceSnapshot = sharedAiKeyPool.getWorkforceRosterSnapshot(disabledSet);
+      const pacingEvaluator = params.pacingEvaluator || decideAdaptiveQueuePacing;
+      const adaptivePacing = await pacingEvaluator({
+        jobs: store.jobs,
+        control: store.control,
+        posts: Object.values(store.chapterSnapshots),
+        recentHandoffs: store.recentHandoffs,
+        workforce: workforceSnapshot,
+        recoveredStaleCount: recovery.recoveredCount,
+        disabledSlots: disabledSet,
+      });
+
+      store.control.pacingMode = adaptivePacing.mode;
+      store.control.recommendedBatchSize = adaptivePacing.recommendedBatchSize;
+      store.control.recommendedDelaySeconds = adaptivePacing.recommendedDelaySeconds;
+      store.control.nextAllowedRunAt = adaptivePacing.nextAllowedRunAt;
+      store.control.pacingReason = adaptivePacing.reason.slice(0, 600);
+      store.control.pacingPriorityChapterId = adaptivePacing.priorityChapterId;
+      store.control.pacingPriorityDivision = adaptivePacing.priorityDivision;
+      store.control.pacingProviderUsed = adaptivePacing.providerUsed.slice(0, 120);
+      store.control.pacingDecidedAt = adaptivePacing.decidedAtIso;
+      store.control.updatedAtIso = adaptivePacing.decidedAtIso;
+
+      const pacingLog: Omit<AgentDelegationLog, 'ownerUid'> = {
+        id: `log-pace-${Date.now().toString(36)}`,
+        runId: `adaptive-pacing-${Date.now().toString(36)}`,
+        command: `Evaluasi Ritme Kerja Adaptif (${params.triggerSource})`,
+        agentRole: 'orchestrator',
+        provider: adaptivePacing.providerUsed.toLowerCase().includes('gemini') ? 'gemini' : 'system',
+        keySlotId: 'GEMINI_PACING',
+        chapterId: adaptivePacing.priorityChapterId,
+        status: adaptivePacing.mode === 'jeda_sementara' ? 'skipped' : 'success',
+        detail: `Mode: ${adaptivePacing.mode.toUpperCase()} · Batch: ${adaptivePacing.recommendedBatchSize} · Jeda: ${adaptivePacing.recommendedDelaySeconds}s · Divisi: ${adaptivePacing.priorityDivision} · ${adaptivePacing.reason} [${adaptivePacing.providerUsed}]`,
+        timestampIso: adaptivePacing.decidedAtIso,
+      };
+
+      // If Gemini pacing requests jeda_sementara on an automated tick (and not manually forced), pause cleanly
+      if (adaptivePacing.mode === 'jeda_sementara' && !params.forceRun) {
+        const pauseSummary = `Ritme adaptif Gemini memilih JEDA SEMENTARA (${Math.round(adaptivePacing.recommendedDelaySeconds / 60)} menit): ${adaptivePacing.reason}`;
+        store.control.lastBatchAt = adaptivePacing.decidedAtIso;
+        store.control.lastTriggerSource = params.triggerSource.slice(0, 120);
+        store.control.lastBatchSummary = pauseSummary.slice(0, 1000);
+        store.recentBackgroundLogs = [pacingLog, ...recovery.recoveryLogs, ...store.recentBackgroundLogs].slice(0, 80);
+        this.saveStore(store);
+        return {
+          executed: false,
+          skippedReason: pauseSummary,
+          recoveredStaleCount: recovery.recoveredCount,
+          processedJobs: [],
+          updatedPosts: [],
+          newLogs: [pacingLog, ...recovery.recoveryLogs],
+          newHandoffs: [],
+          divisionProgress: store.divisionProgress,
+          control: store.control,
+          remainingQueuedCount: queuedCandidates.length,
+          adaptivePacing,
+          nextRecommendedDelaySeconds: adaptivePacing.recommendedDelaySeconds,
+          summary: pauseSummary,
+        };
+      }
+
+      const requestedBatch =
+        !isAutomatedTrigger && typeof params.batchSize === 'number'
+          ? Math.max(1, Math.min(2, Math.trunc(params.batchSize)))
+          : Math.max(1, Math.min(2, adaptivePacing.recommendedBatchSize || store.control.batchSize || 1));
+
+      // Bubble Gemini-prioritized chapter to the head of the queue if present
+      const prioritizedCandidates = [...queuedCandidates];
+      if (adaptivePacing.priorityChapterId) {
+        const pIdx = prioritizedCandidates.findIndex(
+          (j) => j.chapterId === adaptivePacing.priorityChapterId
+        );
+        if (pIdx > 0) {
+          const [picked] = prioritizedCandidates.splice(pIdx, 1);
+          prioritizedCandidates.unshift(picked);
+        }
+      }
+
+      const targetJobs = prioritizedCandidates.slice(0, requestedBatch);
       const processedJobs: AgentQueueJob[] = [];
       const updatedPosts: ErlanggaCmsPost[] = [];
-      const newLogs: Array<Omit<AgentDelegationLog, 'ownerUid'>> = [...recovery.recoveryLogs];
-      const disabledSet = new Set(store.disabledKeySlots || []);
+      const newLogs: Array<Omit<AgentDelegationLog, 'ownerUid'>> = [pacingLog, ...recovery.recoveryLogs];
+      const newHandoffs: Array<Omit<EditorialHandoffReport, 'ownerUid'>> = [];
+      let latestDivisionProgress: DivisionProgressState[] = store.divisionProgress;
 
       for (const job of targetJobs) {
         const liveJob = store.jobs.find((j) => j.id === job.id);
@@ -568,10 +711,12 @@ export class BackgroundAgentQueueEngine {
 
         try {
           const allKnownPosts = Object.values(store.chapterSnapshots);
+          const isCatalogGenerationTask =
+            liveJob.taskType === 'generate_fase_f' || liveJob.taskType === 'generate_kka';
           const scanMode =
             liveJob.taskType === 'audit_below_100'
               ? 'audit_below_100'
-              : liveJob.taskType === 'generate_fase_f'
+              : isCatalogGenerationTask
               ? undefined
               : 'apply_suggestion';
 
@@ -580,8 +725,7 @@ export class BackgroundAgentQueueEngine {
             posts: allKnownPosts,
             activePostId: liveJob.chapterId,
             autoPilot: false,
-            targetChapterIds:
-              liveJob.taskType === 'generate_fase_f' ? undefined : [liveJob.chapterId],
+            targetChapterIds: isCatalogGenerationTask ? undefined : [liveJob.chapterId],
             scanMode,
             disabledSlots: disabledSet,
             allowCrossProviderFailover: store.allowCrossProviderFailover,
@@ -600,6 +744,10 @@ export class BackgroundAgentQueueEngine {
                 if (evt.sourceModel) {
                   lastProviderUsed = evt.sourceModel;
                 }
+              } else if (evt.type === 'handoff' && evt.handoff) {
+                newHandoffs.push(evt.handoff);
+              } else if (evt.type === 'division_progress' && Array.isArray(evt.divisions)) {
+                latestDivisionProgress = evt.divisions;
               }
             },
           });
@@ -679,18 +827,24 @@ export class BackgroundAgentQueueEngine {
         this.saveStore(store);
       }
 
-      const nowIso = new Date().toISOString();
+      const completedMs = Date.now();
+      const nowIso = new Date(completedMs).toISOString();
       const remainingQueuedCount = store.jobs.filter((j) => j.status === 'queued').length;
       const summary =
-        `Batch (${params.triggerSource}) selesai: ${processedJobs.length} tugas diproses` +
+        `Batch (${params.triggerSource}) selesai [Ritme: ${adaptivePacing.mode}]: ${processedJobs.length} tugas diproses` +
         (recovery.recoveredCount > 0 ? `, ${recovery.recoveredCount} tugas macet dipulihkan` : '') +
         `, tersisa ${remainingQueuedCount} item queued.`;
 
       store.control.lastBatchAt = nowIso;
       store.control.lastTriggerSource = params.triggerSource.slice(0, 120);
       store.control.lastBatchSummary = summary.slice(0, 1000);
+      store.control.nextAllowedRunAt = new Date(
+        completedMs + adaptivePacing.recommendedDelaySeconds * 1000
+      ).toISOString();
       store.control.updatedAtIso = nowIso;
       store.recentBackgroundLogs = [...newLogs, ...store.recentBackgroundLogs].slice(0, 80);
+      store.recentHandoffs = [...newHandoffs.reverse(), ...store.recentHandoffs].slice(0, 80);
+      store.divisionProgress = latestDivisionProgress;
       this.saveStore(store);
 
       return {
@@ -699,8 +853,12 @@ export class BackgroundAgentQueueEngine {
         processedJobs,
         updatedPosts,
         newLogs,
+        newHandoffs,
+        divisionProgress: latestDivisionProgress,
         control: store.control,
         remainingQueuedCount,
+        adaptivePacing,
+        nextRecommendedDelaySeconds: adaptivePacing.recommendedDelaySeconds,
         summary,
       };
     } finally {
@@ -723,6 +881,81 @@ export function buildBelow100QueuePayloads(posts: ErlanggaCmsPost[]) {
     maxAttempts: 4,
     scoreBefore: s.currentScore,
   }));
+}
+
+export function buildKkaFaseFQueuePayloads(posts: ErlanggaCmsPost[]) {
+  const kkaItems = TJKT_FASE_F_CATALOG.filter((item) => item.bookNumber === 6);
+  const missingItems = kkaItems.filter((item) => !matchCatalogItemToPost(item, posts));
+  return missingItems.map((item, idx) => ({
+    id: sanitizeJobId(`qjob-kka-${item.id}`),
+    chapterId: item.id,
+    catalogId: item.id,
+    title: `${item.nomorBab} · ${item.title}`,
+    nomorBab: item.nomorBab,
+    mapel: item.mapel,
+    taskType: 'generate_kka' as AgentQueueTaskType,
+    instruction: `Buat ${item.nomorBab}: ${item.title} pada Buku KKA Fase F - TKJ (catalogId: ${item.id}) melewati 5-Gate Pipeline lengkap: 3–5 sub-bab mendalam (1.500–2.500 kata), blok kode Python/SQL/CLI <pre><code>, diagram <svg> responsif ber-viewBox, 15 soal PG HOTS + pembahasan, 5 esai, 2 tugas praktik, dan audit QA menuju skor 100/100.`,
+    priority: 120 + idx * 5,
+    maxAttempts: 4,
+  }));
+}
+
+export function buildDasarTjktFaseEQueuePayloads(posts: ErlanggaCmsPost[]) {
+  const faseEItems = TJKT_FASE_F_CATALOG.filter((item) => item.bookNumber === 7);
+  const missingItems = faseEItems.filter((item) => !matchCatalogItemToPost(item, posts));
+  return missingItems.map((item, idx) => ({
+    id: sanitizeJobId(`qjob-fasee-${item.id}`),
+    chapterId: item.id,
+    catalogId: item.id,
+    title: `${item.nomorBab} · ${item.title}`,
+    nomorBab: item.nomorBab,
+    mapel: item.mapel,
+    taskType: 'generate_fase_f' as AgentQueueTaskType,
+    instruction: `Buat ${item.nomorBab}: ${item.title} pada Buku 7 (Buku Dasar-Dasar TJKT Fase E - Kelas X Kurikulum Merdeka, catalogId: ${item.id}) melewati 5-Gate Pipeline lengkap: 3–5 sub-bab mendalam (1.500–2.500 kata), tabel ringkas, blok CLI/SOP <pre><code>, diagram <svg> responsif ber-viewBox, 15 soal PG HOTS + pembahasan, 5 esai, 2 tugas praktik, dan audit QA menuju skor 100/100.`,
+    priority: 110 + idx * 5,
+    maxAttempts: 4,
+  }));
+}
+
+export function buildKkaUmumFaseFQueuePayloads(posts: ErlanggaCmsPost[]) {
+  const kkaUmumItems = TJKT_FASE_F_CATALOG.filter((item) => item.bookNumber === 8);
+  const missingItems = kkaUmumItems.filter((item) => !matchCatalogItemToPost(item, posts));
+  return missingItems.map((item, idx) => ({
+    id: sanitizeJobId(`qjob-kkaumum-${item.id}`),
+    chapterId: item.id,
+    catalogId: item.id,
+    title: `${item.nomorBab} · ${item.title}`,
+    nomorBab: item.nomorBab,
+    mapel: item.mapel,
+    taskType: 'generate_kka' as AgentQueueTaskType,
+    instruction: `Buat ${item.nomorBab}: ${item.title} pada Buku 8 (Buku KKA Fase F - Versi Umum SMA/MA/SMK/MAK, catalogId: ${item.id}) melewati 5-Gate Pipeline lengkap: 3–5 sub-bab mendalam (1.500–2.500 kata), tabel ringkas, blok kode Python/SQL/IoT/AI <pre><code> bebas API key hardcoded, diagram <svg> responsif ber-viewBox, 15 soal PG HOTS + pembahasan, 5 esai, 2 tugas praktik, dan audit QA menuju skor 100/100.`,
+    priority: 105 + idx * 5,
+    maxAttempts: 4,
+  }));
+}
+
+export function buildFaseEBab1To7QueuePayloads(posts: ErlanggaCmsPost[]) {
+  const audit = auditFaseEBab1To7(posts);
+  return audit.chapterReports
+    .filter((r) => r.status !== 'tuntas_100')
+    .sort((a, b) => a.blueprint.chapterNumber - b.blueprint.chapterNumber)
+    .map((r, idx) => {
+      const targetId = r.matchedPost?.id || r.blueprint.id;
+      const targetTitle = r.matchedPost?.meta?.judul_bab || r.blueprint.title;
+      return {
+        id: sanitizeJobId(`qjob-fasee-bab-${r.blueprint.chapterNumber}-${targetId}`),
+        chapterId: targetId,
+        catalogId: r.blueprint.id,
+        title: `${r.blueprint.nomorBab} · ${targetTitle}`,
+        nomorBab: r.blueprint.nomorBab,
+        mapel: r.blueprint.mapel,
+        taskType: 'upgrade_100' as AgentQueueTaskType,
+        instruction: `Sempurnakan ${r.blueprint.nomorBab} (${targetTitle}) pada Dasar-Dasar TJKT Fase E Kelas X secara non-destruktif melewati 5-Gate Pipeline hingga skor 100/100 dengan tetap mempertahankan ID dan URL Blogger lama.`,
+        priority: 90 + idx * 5,
+        maxAttempts: 4,
+        scoreBefore: r.effectiveScore,
+      };
+    });
 }
 
 export const sharedBackgroundQueueEngine = new BackgroundAgentQueueEngine();

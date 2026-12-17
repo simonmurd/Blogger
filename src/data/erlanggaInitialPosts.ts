@@ -2,6 +2,8 @@ import type { ErlanggaCmsPost } from '../types/erlanggaCms';
 import { K3LH_BAB1_PRO_META } from './k3lhBab1ProArticle';
 import { TJKT_FASE_E_EXTRA_A } from './tjktFaseEExtraA';
 import { TJKT_FASE_E_EXTRA_B } from './tjktFaseEExtraB';
+import { applyFaseEBab1To7Upgrades } from './tjktFaseEBab1To7Upgrades';
+import { TJKT_FASE_E_BAB_1_7_CATALOG } from './tjktFaseECatalog';
 
 const SVG_K3LH_HERO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" preserveAspectRatio="xMidYMid meet" role="img" style="width:100%;height:auto;display:block;">
   <rect x="8" y="8" width="784" height="344" rx="18" fill="var(--cov-bg-grad, #0f172a)" stroke="var(--cov-grid, rgba(148,163,184,0.34))" stroke-width="1.5"></rect>
@@ -302,7 +304,7 @@ const SVG_CLOUD_SEC_HERO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
   <text x="400" y="332" text-anchor="middle" font-family="'Fira Code', monospace" font-size="10.8" fill="var(--cov-muted, #94a3b8)">KLIEN &#8594; WPA3 / FIREWALL &#8594; LAYANAN TCP/UDP (DNS/HTTPS/SSH) &#8594; INFRASTRUKTUR CLOUD</text>
 </svg>`;
 
-export const INITIAL_ERLANGGA_POSTS: ErlanggaCmsPost[] = [
+const RAW_INITIAL_ERLANGGA_POSTS: ErlanggaCmsPost[] = [
   {
     id: 'bab-1-k3lh-x-tjkt',
     blogger_post_id: '',
@@ -2669,3 +2671,14 @@ export const INITIAL_ERLANGGA_POSTS: ErlanggaCmsPost[] = [
   ...TJKT_FASE_E_EXTRA_A,
   ...TJKT_FASE_E_EXTRA_B,
 ];
+
+export const INITIAL_ERLANGGA_POSTS: ErlanggaCmsPost[] = applyFaseEBab1To7Upgrades(
+  RAW_INITIAL_ERLANGGA_POSTS,
+);
+
+const FASE_E_BAB_1_7_ID_SET = new Set(TJKT_FASE_E_BAB_1_7_CATALOG.map((item) => item.id));
+
+export const FASE_E_BAB_1_7_REFERENCE_POSTS: ErlanggaCmsPost[] = TJKT_FASE_E_BAB_1_7_CATALOG.map(
+  (item) => INITIAL_ERLANGGA_POSTS.find((post) => post.id === item.id),
+).filter((post): post is ErlanggaCmsPost => Boolean(post && FASE_E_BAB_1_7_ID_SET.has(post.id)));
+

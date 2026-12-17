@@ -42,6 +42,7 @@ interface CmsQaAuditorTabProps {
   onSavePost: (postToSave: ErlanggaCmsPost) => Promise<void>;
   onPublishToBlogger: (postToPublish: ErlanggaCmsPost) => Promise<void>;
   onRunFiveGateQc?: (post: ErlanggaCmsPost) => Promise<void>;
+  onCreateNewPostFromLegacy?: (item: ScannedBloggerPostItem) => Promise<void>;
   onRemasterScannedBloggerPost?: (item: ScannedBloggerPostItem) => Promise<void>;
   onOpenLegacyDiff?: (post: ErlanggaCmsPost) => void;
   onRunAuditQa: (postData: ErlanggaCmsPost) => Promise<{
@@ -105,6 +106,7 @@ export const CmsQaAuditorTab: React.FC<CmsQaAuditorTabProps> = ({
   onSavePost,
   onPublishToBlogger,
   onRunFiveGateQc,
+  onCreateNewPostFromLegacy,
   onRemasterScannedBloggerPost,
   onOpenLegacyDiff,
   onRunAuditQa,
@@ -577,22 +579,42 @@ export const CmsQaAuditorTab: React.FC<CmsQaAuditorTabProps> = ({
                 <ExternalLink className="w-3 h-3" />
               </a>
             )}
-            {onRemasterScannedBloggerPost && (
+            {onCreateNewPostFromLegacy && (
               <button
                 type="button"
                 disabled={isRemasteringLegacy || isImportingDraft}
-                onClick={() => void onRemasterScannedBloggerPost(inspectedBloggerPost)}
+                onClick={() => void onCreateNewPostFromLegacy(inspectedBloggerPost)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap shrink-0"
               >
                 {isRemasteringLegacy ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    Memodernisasi (5 Gerbang)...
+                    Memproduksi Post Baru...
                   </>
                 ) : (
                   <>
                     <Sparkles className="w-3.5 h-3.5" />
-                    Modernisasi Standar Buku Pro
+                    Jadikan Postingan Baru (Arsip Utuh)
+                  </>
+                )}
+              </button>
+            )}
+            {onRemasterScannedBloggerPost && (
+              <button
+                type="button"
+                disabled={isRemasteringLegacy || isImportingDraft}
+                onClick={() => void onRemasterScannedBloggerPost(inspectedBloggerPost)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-emerald-700/70 bg-emerald-950/40 hover:bg-emerald-900/50 disabled:opacity-50 text-xs font-semibold text-emerald-200 whitespace-nowrap shrink-0"
+              >
+                {isRemasteringLegacy ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    Memodernisasi...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Update In-Place (URL Lama)
                   </>
                 )}
               </button>

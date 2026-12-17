@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
 import type {
+  ActiveEditorialRoleId,
   AiProviderId,
   ApiKeySlotId,
+  EditorialHandoffStatus,
   ErlanggaCmsPost,
   FiveGateQcReport,
   FiveGateScoreBreakdown,
@@ -46,6 +49,23 @@ export interface FiveGateLegacySource {
   contentHtml: string;
 }
 
+export type LegacyEditionOutputMode = 'new_post_from_archive' | 'update_legacy_post';
+
+export interface FiveGateHandoffEvent {
+  fromRole: ActiveEditorialRoleId;
+  toRole: ActiveEditorialRoleId;
+  status: EditorialHandoffStatus;
+  summary: string;
+  post: ErlanggaCmsPost;
+  errorReason?: string;
+  providerUsed?: string;
+  revisionCycle?: number;
+  maxRevisionCycles?: number;
+  scoreBefore?: number;
+  scoreAfter?: number;
+  receiverNextTask?: string;
+}
+
 export interface FiveGatePipelineInput {
   id: string;
   bookNumber?: number;
@@ -60,6 +80,7 @@ export interface FiveGatePipelineInput {
   rawMaterial?: string;
   existingPost?: ErlanggaCmsPost;
   legacySource?: FiveGateLegacySource;
+  outputMode?: LegacyEditionOutputMode;
   includeHeroSvg?: boolean;
   preferredProvider?: 'auto' | AiProviderId;
   allowCrossProviderFailover?: boolean;
@@ -67,6 +88,7 @@ export interface FiveGatePipelineInput {
   svgSystemInstruction: string;
   scopeSvgDefsIds: (svg: string) => string;
   catalogItem?: FaseFCatalogChapter;
+  onHandoff?: (event: FiveGateHandoffEvent) => void;
   onLog?: (event: {
     stage:
       | 'materi_seo'
@@ -92,6 +114,325 @@ export interface FiveGatePipelineOutput {
   primaryEngine: DetectedAiEngine;
   primarySlotId: ApiKeySlotId;
   traces: SmartRetryAttemptTrace[];
+}
+
+export interface SharedBabWorkspaceSubBab {
+  kodeSub: string;
+  judulSub: string;
+  wordCount: number;
+  hasCli: boolean;
+  hasTable: boolean;
+  excerpt: string;
+  infoTik: string;
+  keyTerms: string[];
+}
+
+export interface SharedBabWorkspaceBrief {
+  chapterId: string;
+  nomorBab: string;
+  judulBab: string;
+  mapel: string;
+  totalWordCount: number;
+  subBabCount: number;
+  caseStudy: string;
+  triggerQuestion: string;
+  subBabs: SharedBabWorkspaceSubBab[];
+  technicalTerms: string[];
+  cliSnippets: string[];
+  visualDiagrams: Array<{
+    placement: 'hero' | 'inline';
+    targetSubKode?: string;
+    judul: string;
+    caption: string;
+    hasValidSvg: boolean;
+  }>;
+  summaryPoints: string[];
+}
+
+export interface SurgicalSubBabDeficit {
+  kodeSub: string;
+  judulSub: string;
+  wordCount: number;
+  reasons: string[];
+}
+
+export interface SurgicalRevisionPlan {
+  needsVisualSvg: boolean;
+  needsBankSoal: boolean;
+  needsMateriSeo: boolean;
+  needsMetaOrIntro: boolean;
+  deficientSubBabs: SurgicalSubBabDeficit[];
+  targetDivisions: Array<'materi_seo' | 'visual_svg' | 'qa_bank_soal'>;
+  notesByDivision: {
+    materi_seo: string[];
+    visual_svg: string[];
+    qa_bank_soal: string[];
+  };
+}
+
+export function buildNewPostIdFromLegacy(title: string, bloggerPostId: string): string {
+  const slug = String(title || 'edisi-baru')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  const hash = createHash('sha1')
+    .update(`${bloggerPostId}:${title}`)
+    .digest('hex')
+    .slice(0, 8);
+  return `new-edisi-${slug || 'artikel'}-${hash}`;
+}
+
+function extractCliSnippetsFromHtml(html: string): string[] {
+  const matches = String(html || '').match(/<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>/gi) || [];
+  return matches
+    .map((m) =>
+      m
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .replace(/\s+/g, ' ')
+        .trim()
+    )
+    .filter((s) => s.length >= 6)
+    .slice(0, 4);
+}
+
+export function buildSharedBabWorkspaceBrief(post: ErlanggaCmsPost): SharedBabWorkspaceBrief {
+  const subBabs: SharedBabWorkspaceSubBab[] = (post.sub_bab || []).map((sub, idx) => {
+    const plain = stripHtmlToTheoryText(sub.uraian_html || '');
+    const wc = plain ? plain.split(/\s+/).filter(Boolean).length : 0;
+    return {
+      kodeSub: sub.kode_sub || String.fromCharCode(65 + idx),
+      judulSub: sub.judul_sub || `Sub-Bab ${idx + 1}`,
+      wordCount: wc,
+      hasCli: /<pre\b[^>]*>[\s\S]*?<code\b|<code\b/i.test(sub.uraian_html || ''),
+      hasTable: /<table\b[\s\S]*?<tr\b/i.test(sub.uraian_html || ''),
+      excerpt: plain.slice(0, 520),
+      infoTik: cleanPromptText(sub.info_tik, 220),
+      keyTerms: (sub.arti_kata || []).map((a) => cleanPromptText(a.istilah, 50)).filter(Boolean),
+    };
+  });
+
+  const termSet = new Set<string>();
+  const cliSet = new Set<string>();
+  for (const sub of post.sub_bab || []) {
+    for (const ak of sub.arti_kata || []) {
+      const t = cleanPromptText(ak.istilah, 60);
+      if (t) termSet.add(t);
+    }
+    for (const snippet of extractCliSnippetsFromHtml(sub.uraian_html || '')) {
+      cliSet.add(snippet.slice(0, 180));
+    }
+  }
+  const combinedPlain = subBabs.map((s) => `${s.judulSub} ${s.excerpt}`).join(' ');
+  const techTokens =
+    combinedPlain.match(
+      /\b(?:VLAN|OSPF|BGP|RIP|NAT|PAT|DHCP|DNS|HTTP|HTTPS|TCP|UDP|ICMP|SSH|FTP|VPN|IPsec|WireGuard|MikroTik|RouterOS|Cisco|Linux|Debian|Ubuntu|Apache|Nginx|Proxmox|Docker|Kubernetes|FTTH|OLT|ONT|ODP|ODC|SNMP|Syslog|RADIUS|Firewall|Mangle|Queue|Failover|Load\s*Balancing|IPv4|IPv6|Subnetting|CIDR|STP|RSTP|QoS|VoIP|SIP|Asterisk|RAID|Samba|Bind9|Postfix|Python|OOP|Class|Object|__init__|Enkapsulasi|Getter|Setter|Inheritance|Polimorfisme|Overriding|CSV|JSON|SQLite|sqlite3|CRUD|Pandas|Matplotlib|EDA|scikit-learn|Linear\s*Regression|Decision\s*Tree|Confusion\s*Matrix|train_test_split|Overfitting|NLP|Tokenization|Stopwords|LLM|Prompt\s*Engineering|Structured\s*Output|Environment\s*Variable|GitHub)\b/gi
+    ) || [];
+  for (const tok of techTokens) {
+    termSet.add(tok.trim());
+  }
+
+  const visualDiagrams = (post.visual_assets || []).map((v) => ({
+    placement: v.placement,
+    targetSubKode: v.target_sub_kode,
+    judul: cleanPromptText(v.judul, 140),
+    caption: cleanPromptText(v.caption, 200),
+    hasValidSvg:
+      v.type === 'SVG' &&
+      Boolean(v.svg_code) &&
+      /<svg\b/i.test(v.svg_code || '') &&
+      /<\/svg>/i.test(v.svg_code || '') &&
+      /viewBox=/i.test(v.svg_code || ''),
+  }));
+
+  return {
+    chapterId: post.id,
+    nomorBab: post.meta?.nomor_bab || 'Bab 1',
+    judulBab: post.meta?.judul_bab || 'Materi TJKT',
+    mapel: post.meta?.mapel || 'TJKT SMK',
+    totalWordCount: countPostWords(post),
+    subBabCount: subBabs.length,
+    caseStudy: cleanPromptText(post.pendahuluan?.teks_pengantar, 420),
+    triggerQuestion: cleanPromptText(post.pendahuluan?.pertanyaan_pemantik, 220),
+    subBabs,
+    technicalTerms: Array.from(termSet).slice(0, 18),
+    cliSnippets: Array.from(cliSet).slice(0, 6),
+    visualDiagrams,
+    summaryPoints: (post.rangkuman || []).map((r) => cleanPromptText(r, 180)).filter(Boolean).slice(0, 6),
+  };
+}
+
+export function formatSharedBriefForVisualLab(brief: SharedBabWorkspaceBrief): string {
+  const subLines = brief.subBabs
+    .map(
+      (s) =>
+        `- Sub-Bab ${s.kodeSub}: ${s.judulSub} (${s.wordCount} kata${s.hasCli ? ', ada CLI' : ''}${s.hasTable ? ', ada Tabel' : ''}) -> ${s.excerpt.slice(0, 220)}`
+    )
+    .join('\n');
+  return [
+    `KONTEKS KERJA BERSAMA DARI DIVISI EDITOR MATERI & SEO (${brief.subBabCount} Sub-Bab · ${brief.totalWordCount} kata):`,
+    `Judul Bab: ${brief.judulBab} | Mapel: ${brief.mapel}`,
+    brief.caseStudy ? `Studi Kasus / Apersepsi: ${brief.caseStudy}` : '',
+    `Struktur Sub-Bab Aktual:\n${subLines}`,
+    brief.technicalTerms.length > 0
+      ? `Istilah & Protokol Kunci di Naskah (WAJIB tercermin di label node/diagram): ${brief.technicalTerms.join(', ')}`
+      : '',
+    brief.cliSnippets.length > 0
+      ? `Cuplikan Konfigurasi/CLI di Naskah: ${brief.cliSnippets.slice(0, 3).join(' | ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function formatSharedBriefForBankSoal(brief: SharedBabWorkspaceBrief, extraNote = ''): string {
+  const subLines = brief.subBabs
+    .map(
+      (s) =>
+        `Sub-Bab ${s.kodeSub} (${s.judulSub}): ${s.excerpt}${s.infoTik ? ` [Info Teknis: ${s.infoTik}]` : ''}`
+    )
+    .join('\n\n');
+  const diagramLines = brief.visualDiagrams
+    .filter((d) => d.hasValidSvg || d.judul)
+    .map((d) => `- [${d.placement.toUpperCase()}${d.targetSubKode ? ` ${d.targetSubKode}` : ''}] ${d.judul}: ${d.caption}`)
+    .join('\n');
+  return [
+    `KONTEKS KERJA BERSAMA (MATERI + CLI + DIAGRAM SVG) UNTUK PENYUSUNAN 15 SOAL PG HOTS:`,
+    `Mapel: ${brief.mapel} | Bab: ${brief.nomorBab} — ${brief.judulBab}`,
+    brief.caseStudy ? `Studi Kasus Industri: ${brief.caseStudy}` : '',
+    brief.triggerQuestion ? `Pertanyaan Pemantik: ${brief.triggerQuestion}` : '',
+    `Uraian ${brief.subBabCount} Sub-Bab Aktual:\n${subLines}`,
+    brief.cliSnippets.length > 0
+      ? `Blok Perintah CLI Aktual di Naskah (gunakan untuk soal analisis/troubleshooting C3-C5):\n${brief.cliSnippets.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+      : '',
+    diagramLines
+      ? `Diagram SVG yang Sudah Dibuat Divisi Visual & SVG Lab (selaraskan minimal 2 soal analisis topologi/alur dengan diagram ini):\n${diagramLines}`
+      : '',
+    brief.summaryPoints.length > 0 ? `Rangkuman Bab:\n- ${brief.summaryPoints.join('\n- ')}` : '',
+    extraNote ? `Catatan Fokus Tambahan: ${extraNote}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+export function buildSurgicalRevisionPlan(
+  post: ErlanggaCmsPost,
+  qc: FiveGateQcReport
+): SurgicalRevisionPlan {
+  const needsVisualSvg = !qc.hasValidSvg || qc.breakdown.validitasSvg < 20;
+  const needsBankSoal =
+    qc.mcCount < 15 ||
+    qc.breakdown.kualitasSoal < 20 ||
+    (post.ulangan_akhir?.esai?.length || 0) < 3;
+
+  const deficientSubBabs: SurgicalSubBabDeficit[] = [];
+  const subs = post.sub_bab || [];
+  const minSubWords = subs.length >= 4 ? 320 : 420;
+
+  subs.forEach((sub, idx) => {
+    const plain = stripHtmlToTheoryText(sub.uraian_html || '');
+    const wc = plain ? plain.split(/\s+/).filter(Boolean).length : 0;
+    const reasons: string[] = [];
+    if (wc < minSubWords) {
+      reasons.push(`uraian singkat (${wc} kata, target minimal ${minSubWords} kata dengan penjelasan mengapa & bagaimana)`);
+    }
+    if (!sub.info_tik || sub.info_tik.trim().length < 28) {
+      reasons.push('kotak Info Teknis terlalu pendek/kosong');
+    }
+    if (!sub.contoh_soal?.soal || sub.contoh_soal.soal.trim().length < 20 || !sub.contoh_soal?.penyelesaian) {
+      reasons.push('Contoh Soal & Penyelesaian belum lengkap');
+    }
+    if (idx === subs.length - 1 && !qc.hasCliBlock) {
+      reasons.push('tambahkan blok perintah CLI nyata dalam <pre><code>...</code></pre>');
+    }
+    if (idx === 0 && !qc.hasComparisonTable) {
+      reasons.push('tambahkan tabel perbandingan teknis <table><thead><tr><th>...</th></tr></thead><tbody>...</tbody></table>');
+    }
+    if (reasons.length > 0) {
+      deficientSubBabs.push({
+        kodeSub: sub.kode_sub || String.fromCharCode(65 + idx),
+        judulSub: sub.judul_sub || `Sub-Bab ${idx + 1}`,
+        wordCount: wc,
+        reasons,
+      });
+    }
+  });
+
+  const seoLen = String(post.meta?.seo_description || '').trim().length;
+  const introLen = String(post.pendahuluan?.teks_pengantar || '').trim().length;
+  const needsMetaOrIntro =
+    seoLen < 90 ||
+    seoLen > 165 ||
+    introLen < 90 ||
+    (post.rangkuman || []).length < 4;
+
+  const needsMateriSeo =
+    subs.length < 3 ||
+    deficientSubBabs.length > 0 ||
+    needsMetaOrIntro ||
+    qc.wordCount < 1480 ||
+    !qc.hasCliBlock ||
+    !qc.hasComparisonTable ||
+    qc.breakdown.akurasiTeknis < 25 ||
+    qc.breakdown.pedagogiErlangga < 20 ||
+    qc.breakdown.bahasaHtml < 15;
+
+  const notesByDivision = {
+    materi_seo: [] as string[],
+    visual_svg: [] as string[],
+    qa_bank_soal: [] as string[],
+  };
+
+  if (needsMateriSeo) {
+    if (subs.length < 3) {
+      notesByDivision.materi_seo.push(`Lengkapi struktur menjadi minimal 3–5 sub-bab terstruktur (saat ini ${subs.length}).`);
+    }
+    if (qc.wordCount < 1480) {
+      notesByDivision.materi_seo.push(
+        `Perdalam total kata dari ${qc.wordCount} kata menuju 1.550–2.400 kata hanya pada sub-bab yang masih dangkal.`
+      );
+    }
+    if (!qc.hasCliBlock) {
+      notesByDivision.materi_seo.push('Sisipkan blok konfigurasi CLI nyata di dalam <pre><code>...</code></pre>.');
+    }
+    if (!qc.hasComparisonTable) {
+      notesByDivision.materi_seo.push('Tambahkan tabel perbandingan teknis <table> yang rapi.');
+    }
+    if (needsMetaOrIntro) {
+      notesByDivision.materi_seo.push('Lengkapi SEO meta description (110–155 karakter), Apersepsi Studi Kasus, dan 4–5 poin Rangkuman.');
+    }
+    for (const def of deficientSubBabs.slice(0, 4)) {
+      notesByDivision.materi_seo.push(`Sub-Bab ${def.kodeSub} (${def.judulSub}): ${def.reasons.join('; ')}.`);
+    }
+  }
+  if (needsVisualSvg) {
+    notesByDivision.visual_svg.push(
+      'Perbaiki atau bangun ulang diagram <svg viewBox="0 0 800 420"> yang valid, selaras dengan sub-bab dan istilah teknis naskah.'
+    );
+  }
+  if (needsBankSoal) {
+    notesByDivision.qa_bank_soal.push(
+      `Lengkapi Bank Soal menjadi tepat 15 PG HOTS (saat ini ${qc.mcCount}/15) + 5 Esai + 2 Praktik yang merujuk ke CLI dan diagram bab.`
+    );
+  }
+
+  const targetDivisions: Array<'materi_seo' | 'visual_svg' | 'qa_bank_soal'> = [];
+  if (needsMateriSeo) targetDivisions.push('materi_seo');
+  if (needsVisualSvg) targetDivisions.push('visual_svg');
+  if (needsBankSoal) targetDivisions.push('qa_bank_soal');
+
+  return {
+    needsVisualSvg,
+    needsBankSoal,
+    needsMateriSeo,
+    needsMetaOrIntro,
+    deficientSubBabs,
+    targetDivisions,
+    notesByDivision,
+  };
 }
 
 function cleanPromptText(input: unknown, maxLen: number): string {
@@ -173,6 +514,7 @@ export async function runFiveGateErlanggaPipeline(
     rawMaterial = '',
     existingPost,
     legacySource,
+    outputMode = 'update_legacy_post',
     includeHeroSvg = true,
     preferredProvider = 'auto',
     allowCrossProviderFailover = true,
@@ -180,10 +522,20 @@ export async function runFiveGateErlanggaPipeline(
     svgSystemInstruction,
     scopeSvgDefsIds,
     catalogItem,
+    onHandoff,
     onLog,
   } = input;
 
-  const chapterTag = legacySource
+  const isNewPostFromArchive = Boolean(legacySource) && outputMode === 'new_post_from_archive';
+  const resolvedChapterId = isNewPostFromArchive
+    ? chapterId.startsWith('new-edisi-')
+      ? chapterId
+      : buildNewPostIdFromLegacy(title, legacySource!.bloggerPostId)
+    : chapterId;
+
+  const chapterTag = isNewPostFromArchive
+    ? `[Edisi Baru dari Arsip: ${title.slice(0, 30)}]`
+    : legacySource
     ? `[Legacy Remaster: ${title.slice(0, 32)}]`
     : `[Buku ${bookNumber} - ${nomorBab}]`;
   const allTraces: SmartRetryAttemptTrace[] = [];
@@ -201,7 +553,7 @@ export async function runFiveGateErlanggaPipeline(
     }
   };
 
-  // Compute legacy baseline snapshot if remastering a Blogger post
+  // Compute legacy baseline snapshot if remastering or producing a new edition from an old Blogger post
   let legacySnapshot: LegacyRemasterSnapshot | undefined;
   if (legacySource) {
     const rawAudit = auditRawBloggerPostHtml({
@@ -223,6 +575,7 @@ export async function runFiveGateErlanggaPipeline(
       originalContentHtml: legacySource.contentHtml,
       remasteredAt: new Date().toISOString(),
       remasteredScore: rawAudit.publicationScore,
+      editionMode: outputMode,
     };
   }
 
@@ -288,7 +641,9 @@ export async function runFiveGateErlanggaPipeline(
     const subOutlineText = rawSubOutline
       .map((s, idx) => `- Sub-Bab ${String.fromCharCode(65 + idx)}: ${s}`)
       .join('\n');
-    const sourceContextBlock = legacySource
+    const sourceContextBlock = isNewPostFromArchive && legacySource
+      ? `REFERENSI ARSIP LAMA BLOGGER (BUAT SEBAGAI POSTINGAN EDISI BARU STANDAR BUKU TEKS ERLANGGA TJKT TANPA MENGUBAH POSTINGAN LAMA — kembangkan topik ini secara segar, mendalam, 3–5 sub-bab, CLI terbaru, tabel perbandingan, dan studi kasus industri):\nJudul Arsip Lama: ${legacySource.title}\nTahun/Tanggal Asli: ${legacySource.published}\nURL Arsip Lama (tetap utuh, tidak ditimpa): ${legacySource.url}\nRingkasan Isi Lama:\n${stripHtmlToTheoryText(legacySource.contentHtml).slice(0, 11000)}`
+      : legacySource
       ? `NASKAH LAMA BLOGGER (WAJIB DIMODERNISASI KE STANDAR BUKU PRO TANPA KEHILANGAN INTI MATERI):\n${stripHtmlToTheoryText(legacySource.contentHtml).slice(0, 11000)}`
       : rawMaterial
       ? `BAHAN MENTAH / CATATAN PENGGUNA:\n${rawMaterial.slice(0, 11000)}`
@@ -311,9 +666,40 @@ export async function runFiveGateErlanggaPipeline(
       .filter(Boolean)
       .join('\n\n');
 
+    const isKkaUmumTopic =
+      bookNumber === 8 ||
+      /\bkka\s+(?:fase\s*f\s*[-–·]?\s*)?(?:versi\s+)?umum\b|sma\/ma\/smk\/mak/i.test(
+        `${bookTitle} ${mapel}`
+      );
+    const isKkaPythonTopic =
+      bookNumber === 6 ||
+      isKkaUmumTopic ||
+      /\bkka\b|koding\s+dan\s+kecerdasan\s+artifisial|\bpython\b|\bsqlite3?\b|\bscikit-learn\b|\bpandas\b|\bmatplotlib\b|\bnlp\b|decision\s+tree|linear\s+regression|confusion\s+matrix|enkapsulasi|polimorfisme/i.test(
+        `${bookTitle} ${mapel} ${title} ${focus}`
+      );
+    const isDasarTjktFaseETopic =
+      bookNumber === 7 ||
+      /\bfase\s*e\b|dasar[\s-]+dasar\s+tjkt|kelas\s*x\b/i.test(`${bookTitle} ${mapel}`);
+
+    const codeSnippetGuidance = isKkaUmumTopic
+      ? 'minimal 2 blok kode Python/SQL/IoT/AI (mis. OOP Python, encoding data/SQLite, pipeline scikit-learn/NLP/LLM API) yang rapi, dapat dijalankan untuk siswa SMA/MA/SMK/MAK umum, bebas API key hardcoded (wajib pakai os.getenv / placeholder untuk kredensial), dan diberi komentar baris singkat dalam <pre><code>...</code></pre>'
+      : isKkaPythonTopic
+      ? 'minimal 2 blok kode Python/SQL/CLI yang rapi, dapat dijalankan, bebas API key hardcoded (wajib pakai os.getenv / placeholder untuk kredensial), dan diberi komentar baris singkat dalam <pre><code>...</code></pre>'
+      : isDasarTjktFaseETopic
+      ? 'minimal 1 blok perintah diagnostik/konfigurasi CLI jaringan dasar (mis. ipconfig/ip addr, ping, tracert, nslookup, iperf3, checklist/template BoQ/SOP K3LH terstruktur) dalam <pre><code>...</code></pre> yang mudah dipahami siswa SMK Kelas X (Fase E)'
+      : 'minimal 1 blok perintah CLI akurat MikroTik/Linux/Cisco dalam <pre><code>...</code></pre>';
+
     const perSubTarget = Math.max(360, Math.round(1750 / rawSubOutline.length));
     const coreSystemInstruction =
-      'Anda adalah Penulis Senior Buku Teks Kejuruan Penerbit Erlangga & Guru Produktif TJKT (simonmurd.com). ' +
+      `Anda adalah Penulis Senior Buku Teks Penerbit Erlangga & Pengajar ${
+        isKkaUmumTopic
+          ? 'Koding dan Kecerdasan Artifisial (KKA) Fase F Umum untuk SMA/MA/SMK/MAK'
+          : isKkaPythonTopic
+          ? 'KKA (Koding dan Kecerdasan Artifisial) & TKJ'
+          : isDasarTjktFaseETopic
+          ? 'Dasar-Dasar TJKT SMK/MAK Kelas X (Fase E, Kurikulum Merdeka)'
+          : 'TJKT'
+      } (simonmurd.com). ` +
       'Kembalikan HANYA objek JSON valid (tanpa teks pengantar atau markdown di luar JSON) dengan struktur PERSIS:\n' +
       '{\n' +
       '  "meta": { "nomor_bab": string, "judul_bab": string, "mapel": string, "kd_pengetahuan": string, "kd_keterampilan": string, "labels": string[], "seo_description": string (130-158 karakter) },\n' +
@@ -322,7 +708,7 @@ export async function runFiveGateErlanggaPipeline(
       '    {\n' +
       `      "kode_sub": "A".."E" (susun 3 hingga 5 sub-bab: ${targetSubLetters.join(', ')}),\n` +
       '      "judul_sub": string,\n' +
-      `      "uraian_html": string (MINIMAL ${perSubTarget} kata per sub-bab, jelaskan MENGAPA dan BAGAIMANA cara kerjanya secara mendalam bukan sekadar definisi singkat; pecah ke <h3>, beberapa paragraf pendek <p> maksimal 3–4 kalimat agar nyaman dibaca, daftar <ul>/<ol>, minimal 1 tabel perbandingan <table>...</table> dan minimal 1 blok perintah CLI akurat MikroTik/Linux/Cisco dalam <pre><code>...</code></pre>; DILARANG inline style/script),\n` +
+      `      "uraian_html": string (MINIMAL ${perSubTarget} kata per sub-bab, jelaskan MENGAPA dan BAGAIMANA cara kerjanya secara mendalam bukan sekadar definisi singkat; pecah ke <h3>, beberapa paragraf pendek <p> maksimal 3–4 kalimat agar nyaman dibaca, daftar <ul>/<ol>, minimal 1 tabel perbandingan <table>...</table> dan ${codeSnippetGuidance}; DILARANG inline style/script),\n` +
       '      "info_tik": string (kotak Info Teknis 40-75 kata),\n' +
       '      "arti_kata": [{ "istilah": string, "definisi": string }],\n' +
       '      "contoh_soal": { "soal": string, "penyelesaian": string },\n' +
@@ -396,14 +782,28 @@ export async function runFiveGateErlanggaPipeline(
           .slice(0, 10);
 
     workingPost = {
-      id: chapterId,
-      blogger_post_id: legacySource?.bloggerPostId || existingPost?.blogger_post_id || '',
-      blogger_url: legacySource?.url || existingPost?.blogger_url || '',
-      status: legacySource ? 'needs_sync' : existingPost?.status || 'draft',
+      id: resolvedChapterId,
+      blogger_post_id: isNewPostFromArchive
+        ? ''
+        : legacySource?.bloggerPostId || existingPost?.blogger_post_id || '',
+      blogger_url: isNewPostFromArchive
+        ? ''
+        : legacySource?.url || existingPost?.blogger_url || '',
+      status: isNewPostFromArchive
+        ? 'draft'
+        : legacySource
+        ? 'needs_sync'
+        : existingPost?.status || 'draft',
       updated_at: new Date().toISOString(),
       meta: {
-        nomor_bab: legacySource ? 'Artikel Pro' : cleanPromptText(rawMeta.nomor_bab, 40) || nomorBab,
-        judul_bab: legacySource?.title || cleanPromptText(rawMeta.judul_bab, 160) || title,
+        nomor_bab: isNewPostFromArchive
+          ? 'Edisi Baru'
+          : legacySource
+          ? 'Artikel Pro'
+          : cleanPromptText(rawMeta.nomor_bab, 40) || nomorBab,
+        judul_bab: isNewPostFromArchive
+          ? cleanPromptText(rawMeta.judul_bab, 160) || title
+          : legacySource?.title || cleanPromptText(rawMeta.judul_bab, 160) || title,
         mapel,
         kd_pengetahuan:
           cleanPromptText(rawMeta.kd_pengetahuan, 350) ||
@@ -415,7 +815,15 @@ export async function runFiveGateErlanggaPipeline(
         seo_description:
           cleanPromptText(rawMeta.seo_description, 220) ||
           `${title} (${mapel}): panduan teknis, CLI, diagram & uji kompetensi HOTS.`.slice(0, 160),
-        ...(legacySource?.published
+        ...(isNewPostFromArchive && legacySource
+          ? {
+              edition_mode: 'new_from_legacy' as const,
+              legacy_source_title: legacySource.title,
+              legacy_source_url: legacySource.url,
+              legacy_source_published: legacySource.published,
+              legacy_source_blogger_id: legacySource.bloggerPostId,
+            }
+          : legacySource?.published
           ? { legacy_published_at: legacySource.published }
           : existingPost?.meta?.legacy_published_at
           ? { legacy_published_at: existingPost.meta.legacy_published_at }
@@ -498,7 +906,7 @@ export async function runFiveGateErlanggaPipeline(
     );
   }
 
-  // Helper to run Gate 3 (SVG Lab)
+  // Helper to run Gate 3 (SVG Lab) — reads Shared Bab Workspace written by Divisi Editor Materi & SEO
   const ensureGate3Svg = async (postTarget: ErlanggaCmsPost, forceRegen = false): Promise<ErlanggaCmsPost> => {
     const existingValidSvg = postTarget.visual_assets.some(
       (v) => v.type === 'SVG' && v.svg_code && /<svg\b/i.test(v.svg_code) && /<\/svg>/i.test(v.svg_code) && /viewBox=/i.test(v.svg_code)
@@ -507,22 +915,25 @@ export async function runFiveGateErlanggaPipeline(
       return postTarget;
     }
 
+    const sharedBrief = buildSharedBabWorkspaceBrief(postTarget);
+    const visualContextBlock = formatSharedBriefForVisualLab(sharedBrief);
+
     emitStage(
       'visual_svg',
       'running',
       'gemini',
       'DIVISI_VISUAL_SVG',
-      `${chapterTag} Gerbang 3 (Divisi Studio Visual & SVG Lab) merakit diagram topologi/alur kerja <svg>...`
+      `${chapterTag} Gerbang 3 (Divisi Visual & SVG Lab) membaca ${sharedBrief.subBabCount} sub-bab & ${sharedBrief.technicalTerms.length} istilah teknis naskah untuk merakit diagram <svg>...`
     );
 
     try {
       const svgPrompt = [
-        `Judul Artikel Teori: ${postTarget.meta.judul_bab}`,
-        `Kategori / Mapel: ${postTarget.meta.mapel}`,
-        `Fokus Visual: ${diagramHint || focus || postTarget.meta.judul_bab}`,
-        `Sub-Bab: ${postTarget.sub_bab.map((s) => s.judul_sub).join(' | ')}`,
-        'Buat diagram konseptual teknis terbaik dalam format JSON valid: { "caption": string, "svgCode": string }. Wajib memiliki viewBox="0 0 800 420", tag penutup </svg>, teks terbaca rapi dalam kotak tanpa bertumpuk garis.',
-      ].join('\n\n');
+        visualContextBlock,
+        diagramHint ? `Arahan Fokus Visual Tambahan: ${diagramHint}` : '',
+        'Buat diagram konseptual/topologi teknis yang BENAR-BENAR MENCERMINKAN struktur sub-bab dan istilah teknis di atas dalam format JSON valid: { "caption": string, "svgCode": string }. Wajib memiliki viewBox="0 0 800 420", tag penutup </svg>, teks terbaca rapi dalam kotak tanpa bertumpuk garis.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
       const svgRes = await sharedAiKeyPool.executeWithSmartRetry<{
         caption: string;
@@ -584,12 +995,12 @@ export async function runFiveGateErlanggaPipeline(
         'success',
         svgRes.provider,
         svgRes.slotId,
-        `${chapterTag} Gerbang 3 lolos: Diagram <svg> Hero tervalidasi via ${svgRes.engine.toUpperCase()} (${svgRes.slotId}).`,
+        `${chapterTag} Gerbang 3 lolos: Diagram <svg> Hero selaras naskah tervalidasi via ${svgRes.engine.toUpperCase()} (${svgRes.slotId}).`,
         { engine: svgRes.engine, model: svgRes.model }
       );
 
       const newHero = {
-        id: `vis-${chapterId}-hero`,
+        id: `vis-${resolvedChapterId}-hero`,
         placement: 'hero' as const,
         target_sub_kode: 'hero',
         type: 'SVG' as const,
@@ -597,7 +1008,7 @@ export async function runFiveGateErlanggaPipeline(
         caption: svgRes.data.caption,
         svg_code: svgRes.data.svg,
         token_cost: 0,
-        consistency_note: `Diagram SVG hero oleh Divisi Visual (${svgRes.engine.toUpperCase()} · ${svgRes.slotId}).`,
+        consistency_note: `Diagram SVG hero selaras ${sharedBrief.subBabCount} sub-bab oleh Divisi Visual (${svgRes.engine.toUpperCase()} · ${svgRes.slotId}).`,
       };
       return {
         ...postTarget,
@@ -611,7 +1022,7 @@ export async function runFiveGateErlanggaPipeline(
             subtitle: focus || postTarget.pendahuluan.teks_pengantar,
             mapel: postTarget.meta.mapel,
             kodeSub: 'HERO',
-            focus,
+            focus: sharedBrief.technicalTerms.slice(0, 6).join(', ') || focus,
           });
       const safeFallback = sanitizeTheorySvg(fallbackRaw);
       emitStage(
@@ -622,7 +1033,7 @@ export async function runFiveGateErlanggaPipeline(
         `${chapterTag} Gerbang 3 memakai diagram SVG kontekstual 800×320 tervalidasi (${svgErr instanceof Error ? svgErr.message.slice(0, 60) : 'fallback'}).`
       );
       const fallbackHero = {
-        id: `vis-${chapterId}-hero`,
+        id: `vis-${resolvedChapterId}-hero`,
         placement: 'hero' as const,
         target_sub_kode: 'hero',
         type: 'SVG' as const,
@@ -655,7 +1066,8 @@ export async function runFiveGateErlanggaPipeline(
       `${chapterTag} Gerbang 4 (Divisi Bank Soal) menyusun 15 Pilihan Ganda (5 C1–C2, 6 C3–C4, 4 C5 HOTS) + 5 Esai + 2 Praktik...`
     );
 
-    const materialDigest = buildQuizMaterialDigest(postTarget, focus);
+    const sharedBrief = buildSharedBabWorkspaceBrief(postTarget);
+    const materialDigest = formatSharedBriefForBankSoal(sharedBrief, focus);
     const quizRes = await sharedAiKeyPool.executeWithSmartRetry<
       ReturnType<typeof normalizeGeneratedBankSoal>
     >({
@@ -667,14 +1079,13 @@ export async function runFiveGateErlanggaPipeline(
         'Anda adalah Penyusun Asesmen SMK TJKT Standar Buku Erlangga (simonmurd.com). Kembalikan HANYA JSON valid dengan struktur WAJIB:\n' +
         '{\n' +
         '  "ringkasan_cakupan": string,\n' +
-        '  "pilihan_ganda": [TEPAT 15 item (nomor 1..5 pemahaman C1-C2, nomor 6..11 analisis/troubleshooting C3-C4, nomor 12..15 studi kasus HOTS C5): { "nomor": 1..15, "pertanyaan": string, "opsi": [5 string jawaban bersih tanpa "a. "], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string }],\n' +
+        '  "pilihan_ganda": [TEPAT 15 item (nomor 1..5 pemahaman C1-C2, nomor 6..11 analisis/troubleshooting C3-C4 termasuk blok CLI & diagram SVG bab, nomor 12..15 studi kasus HOTS C5): { "nomor": 1..15, "pertanyaan": string, "opsi": [5 string jawaban bersih tanpa "a. "], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string }],\n' +
         '  "esai": [TEPAT 5 item: { "nomor": 1..5, "pertanyaan": string, "kunci_jawaban": string, "rubrik_penilaian": string }],\n' +
         '  "praktik_detail": [TEPAT 2 item: { "nomor": 1..2, "judul": string, "instruksi": string, "panduan_kerja": string, "rubrik_penilaian": string }]\n' +
         '}',
       userPrompt:
-        `Susun Bank Soal lengkap TEPAT 15 Pilihan Ganda (5 C1-C2 + 6 C3-C4 + 4 C5 HOTS), 5 Esai, dan 2 Tugas Praktik dalam Bahasa Indonesia teknis.\n` +
-        `Mata Pelajaran: ${postTarget.meta.mapel}\nJudul Bab: ${postTarget.meta.judul_bab}\n\n` +
-        `SUMBER MATERI:\n${materialDigest.slice(0, 15000)}`,
+        `Susun Bank Soal lengkap TEPAT 15 Pilihan Ganda (5 C1-C2 + 6 C3-C4 + 4 C5 HOTS), 5 Esai, dan 2 Tugas Praktik dalam Bahasa Indonesia teknis yang BENAR-BENAR MERUJUK pada isi materi, perintah CLI, studi kasus, dan diagram SVG bab ini.\n\n` +
+        `${materialDigest.slice(0, 15000)}`,
       jsonMode: true,
       maxTokens: 8192,
       timeoutMs: 75000,
@@ -776,16 +1187,37 @@ export async function runFiveGateErlanggaPipeline(
     };
   };
 
-  // Run Gates 3 & 4 in parallel for initial draft assembly
-  const [afterSvg, afterQuiz] = await Promise.all([
-    ensureGate3Svg(workingPost),
-    ensureGate4Quiz(workingPost),
-  ]);
-  workingPost = {
-    ...workingPost,
-    visual_assets: afterSvg.visual_assets,
-    ulangan_akhir: afterQuiz.ulangan_akhir,
-  };
+  // Organic sequential handoff using Shared Bab Workspace:
+  // Editor Materi & SEO -> Visual & SVG Lab -> Bank Soal -> AI QA Auditor
+  onHandoff?.({
+    fromRole: 'materi_seo',
+    toRole: 'visual_svg',
+    status: 'selesai',
+    summary: `Naskah ${workingPost.sub_bab.length} sub-bab (${countPostWords(workingPost)} kata) selesai disusun; diteruskan ke Visual & SVG Lab bersama daftar istilah teknis & CLI.`,
+    post: workingPost,
+    providerUsed: `${writerEngine.toUpperCase()} (${writerSlotId})`,
+    receiverNextTask: `Rakit diagram <svg> sesuai ${workingPost.sub_bab.length} sub-bab & istilah teknis`,
+  });
+
+  workingPost = await ensureGate3Svg(workingPost);
+  onHandoff?.({
+    fromRole: 'visual_svg',
+    toRole: 'qa_bank_soal',
+    status: 'selesai',
+    summary: `Diagram <svg> selesai diselaraskan dengan naskah (${workingPost.visual_assets.length} aset visual); diteruskan ke Divisi Bank Soal bersama konteks teks, CLI & diagram.`,
+    post: workingPost,
+    receiverNextTask: 'Susun 15 PG HOTS, 5 Esai & 2 Praktik merujuk materi, CLI & diagram SVG',
+  });
+
+  workingPost = await ensureGate4Quiz(workingPost);
+  onHandoff?.({
+    fromRole: 'qa_bank_soal',
+    toRole: 'qa_auditor',
+    status: 'selesai',
+    summary: `Bank Soal menyelesaikan ${workingPost.ulangan_akhir.pilihan_ganda.length} PG HOTS, ${workingPost.ulangan_akhir.esai.length} Esai & 2 Praktik selaras materi dan diagram; diserahkan ke AI QA Auditor.`,
+    post: workingPost,
+    receiverNextTask: 'Sidang Redaksi Audit 5 Gerbang menuju 100/100',
+  });
 
   // GATE 5: Sidang Redaksi (Cross-Model AI QA Auditor) + Auto-Revisi (maks. 2 siklus jika < 95)
   const runCrossModelGate5Audit = async (
@@ -893,39 +1325,58 @@ export async function runFiveGateErlanggaPipeline(
     `${chapterTag} Gerbang 5 Sidang Redaksi (Auditor ${String(currentQc.auditorEngine || 'deterministic').toUpperCase()}): Skor ${currentQc.totalScore}/100 (${currentQc.editorialStatus === 'LOLOS_TERBIT' ? 'Lolos Terbit' : 'Revisi Redaksi'}).`
   );
 
-  // Automatic Revision Loop (max 2 cycles) if score < 95
-  for (let cycle = 1; cycle <= 2 && currentQc.totalScore < 95; cycle++) {
+  // Automatic Surgical Revision Loop (max 3 cycles) when score < 100 — revises ONLY deficient divisions & sub-babs
+  const maxSurgicalCycles = 3;
+  for (let cycle = 1; cycle <= maxSurgicalCycles && currentQc.totalScore < 100; cycle++) {
+    const surgicalPlan = buildSurgicalRevisionPlan(workingPost, currentQc);
+    if (surgicalPlan.targetDivisions.length === 0) {
+      break;
+    }
+
+    const divisionTargetLabel = surgicalPlan.targetDivisions.join(', ');
     emitStage(
       'qa_auditor',
       'running',
       'gemini',
       `REVISI_${cycle}`,
-      `${chapterTag} Siklus Revisi Redaksi ${cycle}/2 (Skor ${currentQc.totalScore}/100 < 95 · Area terlemah: ${currentQc.weakestArea || 'Kelengkapan Standar Erlangga'})...`
+      `${chapterTag} Revisi Tepat Sasaran ${cycle}/${maxSurgicalCycles} (Skor ${currentQc.totalScore}/100 · Target divisi: ${divisionTargetLabel})...`
     );
 
-    // Fix missing SVG or Quiz deterministically via their dedicated divisions first
-    if (!currentQc.hasValidSvg) {
+    const firstDeficientRole = surgicalPlan.targetDivisions[0];
+    const scoreBeforeCycle = currentQc.totalScore;
+    onHandoff?.({
+      fromRole: 'qa_auditor',
+      toRole: firstDeficientRole,
+      status: 'revisi',
+      summary: `Audit menemukan skor ${scoreBeforeCycle}/100; mengirim catatan revisi spesifik hanya ke ${divisionTargetLabel} tanpa mengulang bagian yang sudah baik.`,
+      post: workingPost,
+      revisionCycle: cycle,
+      maxRevisionCycles: maxSurgicalCycles,
+      scoreBefore: scoreBeforeCycle,
+      receiverNextTask: surgicalPlan.notesByDivision[firstDeficientRole]?.[0] || 'Perbaikan tepat sasaran',
+    });
+
+    // 1. Surgical fix for Visual & SVG Lab ONLY if SVG is deficient
+    if (surgicalPlan.needsVisualSvg) {
       workingPost = await ensureGate3Svg(workingPost, true);
     }
-    if (currentQc.mcCount < 15) {
+
+    // 2. Surgical fix for Bank Soal ONLY if MCQs/Essays are deficient
+    if (surgicalPlan.needsBankSoal) {
       workingPost = await ensureGate4Quiz(workingPost, false);
     }
 
-    // Fix narrative / word count / CLI / comparison table / examples via Divisi Materi & SEO
-    const needsTextUpgrade =
-      currentQc.wordCount < 1480 ||
-      !currentQc.hasCliBlock ||
-      !currentQc.hasComparisonTable ||
-      (workingPost.rangkuman || []).length < 4 ||
-      currentQc.breakdown.akurasiTeknis < 23 ||
-      currentQc.breakdown.pedagogiErlangga < 19 ||
-      currentQc.breakdown.bahasaHtml < 14;
-
-    if (needsTextUpgrade) {
+    // 3. Surgical fix for Editor Materi & SEO ONLY on deficient sub-babs/meta (never overwrite strong sub-babs!)
+    if (surgicalPlan.needsMateriSeo) {
       try {
         const currentTotalWords = countPostWords(workingPost);
         const needWords = Math.max(0, 1650 - currentTotalWords);
-        const subSnapshot = workingPost.sub_bab.map((s) => ({
+        const deficientCodeSet = new Set(surgicalPlan.deficientSubBabs.map((d) => d.kodeSub));
+        const targetSubList =
+          surgicalPlan.deficientSubBabs.length > 0
+            ? workingPost.sub_bab.filter((s) => deficientCodeSet.has(s.kode_sub))
+            : workingPost.sub_bab;
+        const subSnapshot = targetSubList.map((s) => ({
           kode_sub: s.kode_sub,
           judul_sub: s.judul_sub,
           uraian_html: s.uraian_html.slice(0, 2600),
@@ -939,23 +1390,20 @@ export async function runFiveGateErlanggaPipeline(
           disabledSlots,
           maxAttempts: 3,
           jsonMode: true,
-          maxTokens: 8192,
+          maxTokens: 7800,
           timeoutMs: 75000,
           systemPrompt:
-            'Anda adalah Editor Kepala Penerbit Erlangga. Perbaiki bagian yang kurang tanpa menghapus konten yang sudah ada dengan mengembalikan JSON patch:\n' +
-            `{ "pendahuluan"?: { "teks_pengantar": string, "pertanyaan_pemantik": string }, "rangkuman"?: string[] (4-5 poin), "sub_bab_updates": [{ "kode_sub": "${workingPost.sub_bab.map((s) => s.kode_sub).join('"|"')}", "uraian_html": string (420-650 kata per sub-bab memakai <h3>, paragraf pendek <p>, <ul>/<ol>, jelaskan MENGAPA dan BAGAIMANA secara mendalam, WAJIB memuat <table> perbandingan dan <pre><code> CLI MikroTik/Linux/Cisco), "info_tik": string, "arti_kata"?: [{ "istilah": string, "definisi": string }], "contoh_soal": { "soal": string, "penyelesaian": string } }] }.`,
+            'Anda adalah Editor Kepala Penerbit Erlangga. Lakukan REVISI TEPAT SASARAN (surgical edit) HANYA pada bagian/sub-bab yang diminta tanpa mengubah sub-bab lain yang sudah bagus. Kembalikan JSON patch:\n' +
+            `{ ${surgicalPlan.needsMetaOrIntro ? '"meta"?: { "seo_description": string }, "pendahuluan"?: { "teks_pengantar": string, "pertanyaan_pemantik": string }, "rangkuman"?: string[] (4-5 poin), ' : ''}"sub_bab_updates": [{ "kode_sub": "${targetSubList.map((s) => s.kode_sub).join('"|"')}", "uraian_html": string (420-650 kata per sub-bab memakai <h3>, paragraf pendek <p>, <ul>/<ol>, jelaskan MENGAPA dan BAGAIMANA secara mendalam, sertakan <table> perbandingan dan <pre><code> CLI jika diminta), "info_tik": string, "arti_kata"?: [{ "istilah": string, "definisi": string }], "contoh_soal": { "soal": string, "penyelesaian": string } }] }.`,
           userPrompt:
-            `Revisi Bab "${workingPost.meta.judul_bab}" agar lolos Sidang Redaksi ≥ 95/100:\n` +
-            `- Jumlah kata saat ini: ${currentTotalWords} kata (perlu ditambah ~${needWords} kata agar total 1.550–2.500 kata)\n` +
-            `- Jumlah sub-bab saat ini: ${workingPost.sub_bab.length} (fleksibel 3–5 sub-bab)\n` +
-            `- Blok CLI <pre><code> ada: ${currentQc.hasCliBlock}\n` +
-            `- Tabel perbandingan <table> ada: ${currentQc.hasComparisonTable}\n` +
-            `- Catatan Redaksi: ${currentQc.editorialNotes.join('; ')}\n\n` +
-            `Konteks sub-bab saat ini:\n${JSON.stringify(subSnapshot)}`,
+            `Revisi Tepat Sasaran Siklus ${cycle}/${maxSurgicalCycles} untuk "${workingPost.meta.judul_bab}" menuju 100/100:\n` +
+            `- Jumlah kata saat ini: ${currentTotalWords} kata (perlu tambahan ~${needWords} kata pada sub-bab lemah)\n` +
+            `- Catatan Khusus Divisi Materi & SEO:\n- ${surgicalPlan.notesByDivision.materi_seo.join('\n- ')}\n\n` +
+            `HANYA sub-bab berikut yang perlu direvisi (${targetSubList.length}/${workingPost.sub_bab.length} sub-bab):\n${JSON.stringify(subSnapshot)}`,
           parseAndValidate: (rawText) =>
             parseStructuredJsonObject<TargetedEditPatch>(
               rawText,
-              'JSON revisi redaksi tidak valid.'
+              'JSON revisi tepat sasaran tidak valid.'
             ),
         });
         allTraces.push(...repairRes.traces);
@@ -968,11 +1416,39 @@ export async function runFiveGateErlanggaPipeline(
     currentQc = await runCrossModelGate5Audit(workingPost, cycle);
     emitStage(
       'qa_auditor',
-      currentQc.passed ? 'success' : 'failover',
+      currentQc.totalScore >= 95 ? 'success' : 'failover',
       'gemini',
       currentQc.auditorSlotId || `REVISI_${cycle}`,
-      `${chapterTag} Hasil Revisi ${cycle}/2: Skor ${currentQc.totalScore}/100 (${currentQc.editorialStatus === 'LOLOS_TERBIT' ? 'Lolos Terbit' : 'Revisi Redaksi'}).`
+      `${chapterTag} Hasil Revisi Tepat Sasaran ${cycle}/${maxSurgicalCycles}: Skor ${scoreBeforeCycle} → ${currentQc.totalScore}/100 (${currentQc.editorialStatus === 'LOLOS_TERBIT' ? 'Lolos Terbit' : 'Revisi Redaksi'}).`
     );
+
+    if (currentQc.totalScore >= 100 || cycle === maxSurgicalCycles) {
+      onHandoff?.({
+        fromRole: 'qa_auditor',
+        toRole: 'orchestrator',
+        status: currentQc.totalScore >= 100 ? 'selesai' : currentQc.totalScore >= 95 ? 'selesai' : 'perlu_tinjauan',
+        summary:
+          currentQc.totalScore >= 100
+            ? `Tuntas 100/100 setelah ${cycle} siklus revisi tepat sasaran; siap disimpan ke Firestore & diterbitkan.`
+            : `Siklus revisi selesai (${scoreBeforeCycle} → ${currentQc.totalScore}/100). ${currentQc.editorialNotes[0] || ''}`.trim(),
+        post: workingPost,
+        revisionCycle: cycle,
+        maxRevisionCycles: maxSurgicalCycles,
+        scoreBefore: scoreBeforeCycle,
+        scoreAfter: currentQc.totalScore,
+      });
+    }
+  }
+
+  if (currentQc.totalScore >= 100 && currentQc.revisionCyclesUsed === 0) {
+    onHandoff?.({
+      fromRole: 'qa_auditor',
+      toRole: 'orchestrator',
+      status: 'selesai',
+      summary: `Lolos sempurna 100/100 pada Audit 5 Gerbang pertama tanpa perlu revisi ulang.`,
+      post: workingPost,
+      scoreAfter: currentQc.totalScore,
+    });
   }
 
   if (legacySnapshot) {

@@ -155,6 +155,7 @@ export interface LegacyRemasterSnapshot {
   originalContentHtml: string;
   remasteredAt: string;
   remasteredScore: number;
+  editionMode?: 'new_post_from_archive' | 'update_legacy_post';
 }
 
 export interface ProBloggerAuditReport {
@@ -190,6 +191,20 @@ export interface ScannedBloggerPostItem {
   aiSummary?: string;
   aiAudited?: boolean;
   remasteredPostId?: string;
+  publishedYear?: string;
+  isPreAiLegacy?: boolean;
+}
+
+export interface BloggerArchiveFeedSummary {
+  blogTitle: string;
+  totalResults: number;
+  fetchedCount: number;
+  legacyBelow100Count: number;
+  preAiCount: number;
+  pagesFetched: number;
+  hasMorePages?: boolean;
+  nextStartIndex?: number;
+  yearBreakdown: Array<{ year: string; count: number }>;
 }
 
 export interface VisualStudioHandoffPayload {
@@ -215,6 +230,11 @@ export interface ErlanggaCmsPost {
     labels: string[];
     seo_description?: string;
     legacy_published_at?: string;
+    edition_mode?: 'standard' | 'new_from_legacy';
+    legacy_source_title?: string;
+    legacy_source_url?: string;
+    legacy_source_published?: string;
+    legacy_source_blogger_id?: string;
   };
   pendahuluan: {
     teks_pengantar: string;
@@ -465,7 +485,27 @@ export type AgentQueueTaskType =
   | 'optimize_materi_seo'
   | 'bank_soal'
   | 'generate_fase_f'
+  | 'generate_kka'
+  | 'new_post_from_archive'
   | 'custom_command';
+
+export type AdaptivePacingMode =
+  | 'normal'
+  | 'dipercepat'
+  | 'hati_hati'
+  | 'jeda_sementara';
+
+export interface AdaptivePacingDecision {
+  mode: AdaptivePacingMode;
+  recommendedBatchSize: number;
+  recommendedDelaySeconds: number;
+  nextAllowedRunAt: string;
+  priorityChapterId?: string;
+  priorityDivision?: ActiveEditorialRoleId;
+  reason: string;
+  providerUsed: string;
+  decidedAtIso: string;
+}
 
 export interface AgentQueueJob {
   id: string;
@@ -503,6 +543,15 @@ export interface AgentQueueControlState {
   lastBatchSummary?: string;
   lastTriggerSource?: string;
   totalCompletedCount: number;
+  pacingMode?: AdaptivePacingMode;
+  recommendedBatchSize?: number;
+  recommendedDelaySeconds?: number;
+  nextAllowedRunAt?: string;
+  pacingReason?: string;
+  pacingPriorityChapterId?: string;
+  pacingPriorityDivision?: ActiveEditorialRoleId;
+  pacingProviderUsed?: string;
+  pacingDecidedAt?: string;
   updatedAtIso?: string;
 }
 
@@ -529,17 +578,91 @@ export interface AgentChatQuickAction {
   chapterId?: string;
 }
 
+export type EditorialDivisionId =
+  | 'all_redaksi'
+  | 'orchestrator'
+  | 'materi_seo'
+  | 'visual_svg'
+  | 'qa_bank_soal'
+  | 'qa_auditor';
+
+export type ActiveEditorialRoleId = Exclude<EditorialDivisionId, 'all_redaksi'>;
+
+export type EditorialHandoffStatus =
+  | 'selesai'
+  | 'revisi'
+  | 'kendala_fallback'
+  | 'perlu_tinjauan';
+
+export interface EditorialHandoffMetrics {
+  wordCount?: number;
+  subBabCount?: number;
+  svgValid?: boolean;
+  svgCount?: number;
+  mcCount?: number;
+  scoreBefore?: number;
+  scoreAfter?: number;
+  revisionCycle?: number;
+  maxRevisionCycles?: number;
+}
+
+export interface EditorialHandoffReport {
+  id: string;
+  ownerUid?: string;
+  runId: string;
+  fromRole: ActiveEditorialRoleId;
+  toRole: ActiveEditorialRoleId;
+  chapterId?: string;
+  chapterTitle: string;
+  status: EditorialHandoffStatus;
+  summary: string;
+  errorReason?: string;
+  metrics: EditorialHandoffMetrics;
+  providerUsed?: string;
+  createdAtIso?: string;
+}
+
+export type DivisionTaskStatus = 'siaga' | 'bekerja' | 'revisi' | 'selesai' | 'kendala';
+
+export interface DivisionProgressState {
+  roleId: ActiveEditorialRoleId;
+  title: string;
+  status: DivisionTaskStatus;
+  activeChapterTitle?: string;
+  activeTask?: string;
+  progressPercent: number;
+  completedCount: number;
+  revisionCount: number;
+  lastSummary: string;
+  lastUpdatedIso?: string;
+  activeSlotLabel?: string;
+}
+
+export interface EditorialDiagnosticBlock {
+  facts: string[];
+  relatedDivision: string;
+  likelyCause: string;
+  nextStep: string;
+}
+
+export interface EditorialReplyBubble {
+  role: ActiveEditorialRoleId;
+  message: string;
+}
+
 export interface AgentConversationMessage {
   id: string;
   ownerUid?: string;
   sessionId: string;
   role: 'user' | 'assistant';
   intent: AgentChatIntent;
+  targetRole?: EditorialDivisionId;
+  speakerRole?: EditorialDivisionId;
   content: string;
+  editorialReplies?: EditorialReplyBubble[];
+  diagnostic?: EditorialDiagnosticBlock;
   quickActions?: AgentChatQuickAction[];
   contextSummary?: string;
   providerUsed?: string;
   createdAtIso?: string;
 }
-
-

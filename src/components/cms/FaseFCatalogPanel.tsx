@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
+  Clock,
   Edit3,
   FilePlus2,
   Loader2,
@@ -16,6 +17,7 @@ import {
   TJKT_FASE_F_CATALOG,
   getBookMeta,
   matchCatalogItemToPost,
+  type FaseFBookNumber,
   type FaseFCatalogChapter,
 } from '../../data/tjktFaseFCatalog';
 import type { ErlanggaCmsPost } from '../../types/erlanggaCms';
@@ -29,6 +31,7 @@ interface FaseFCatalogPanelProps {
   onCreateCatalogDraft: (item: FaseFCatalogChapter, openInEditor?: boolean) => Promise<void>;
   onOpenEditor: (postId: string) => void;
   onPublishToBlogger: (post: ErlanggaCmsPost) => Promise<void>;
+  onEnqueueBookToBackground?: (bookNumber: 6 | 7 | 8) => Promise<void>;
 }
 
 export const FaseFCatalogPanel: React.FC<FaseFCatalogPanelProps> = ({
@@ -37,14 +40,15 @@ export const FaseFCatalogPanel: React.FC<FaseFCatalogPanelProps> = ({
   onCreateCatalogDraft,
   onOpenEditor,
   onPublishToBlogger,
+  onEnqueueBookToBackground,
 }) => {
-  const [selectedBook, setSelectedBook] = useState<'all' | 1 | 2 | 3 | 4 | 5>(1);
+  const [selectedBook, setSelectedBook] = useState<'all' | FaseFBookNumber>(8);
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyMissing, setOnlyMissing] = useState(false);
   const [busyChapterId, setBusyChapterId] = useState<string | null>(null);
   const [batchProgress, setBatchProgress] = useState<{
     active: boolean;
-    bookNumber: 1 | 2 | 3 | 4 | 5;
+    bookNumber: FaseFBookNumber;
     currentTitle: string;
     completed: number;
     total: number;
@@ -138,7 +142,7 @@ export const FaseFCatalogPanel: React.FC<FaseFCatalogPanelProps> = ({
 
   const runBatchQueue = async (
     queue: FaseFCatalogChapter[],
-    bookNum: 1 | 2 | 3 | 4 | 5
+    bookNum: FaseFBookNumber
   ) => {
     if (queue.length === 0) return;
 
@@ -257,7 +261,7 @@ export const FaseFCatalogPanel: React.FC<FaseFCatalogPanelProps> = ({
     setBatchProgress(null);
   };
 
-  const handleBatchGenerateBook = async (bookNum: 1 | 2 | 3 | 4 | 5) => {
+  const handleBatchGenerateBook = async (bookNum: FaseFBookNumber) => {
     const queue = TJKT_FASE_F_CATALOG.filter(
       (c) => c.bookNumber === bookNum && !chapterMatches.get(c.id)
     );
@@ -277,7 +281,8 @@ export const FaseFCatalogPanel: React.FC<FaseFCatalogPanelProps> = ({
         <div className="space-y-1">
           <h3 className="font-display text-lg font-bold text-white flex items-center gap-2 tracking-tight">
             <BookOpen className="w-4 h-4 text-cyan-400 shrink-0" />
-            Kerangka Kurikulum Fase F TJKT (5 Buku · 45 Artikel Bab)
+            Katalog Buku Kurikulum Fase E &amp; Fase F ({TJKT_FASE_F_BOOKS.length} Buku ·{' '}
+            {TJKT_FASE_F_CATALOG.length} Artikel Bab)
           </h3>
           <p className="text-xs text-slate-400 flex flex-wrap items-center gap-2">
             <span>
@@ -305,15 +310,35 @@ export const FaseFCatalogPanel: React.FC<FaseFCatalogPanelProps> = ({
           </button>
 
           {selectedBook !== 'all' && missingInSelectedBook.length > 0 && !batchProgress && (
-            <button
-              type="button"
-              disabled={Boolean(busyChapterId)}
-              onClick={() => void handleBatchGenerateBook(selectedBook)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Generate Sisa Buku {selectedBook} ({missingInSelectedBook.length} Bab)
-            </button>
+            <>
+              {(selectedBook === 6 || selectedBook === 7 || selectedBook === 8) &&
+                onEnqueueBookToBackground && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busyChapterId)}
+                    onClick={() => void onEnqueueBookToBackground(selectedBook)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-700/80 bg-emerald-950/40 hover:bg-emerald-900/50 disabled:opacity-50 text-xs font-semibold text-emerald-200 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    Antrekan di Latar Belakang
+                  </button>
+                )}
+              <button
+                type="button"
+                disabled={Boolean(busyChapterId)}
+                onClick={() => void handleBatchGenerateBook(selectedBook)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {selectedBook === 8
+                  ? `Produksi Sisa Buku 8 · KKA Fase F Umum (${missingInSelectedBook.length} Bab)`
+                  : selectedBook === 7
+                  ? `Produksi Sisa Buku 7 · Dasar TJKT Fase E (${missingInSelectedBook.length} Bab)`
+                  : selectedBook === 6
+                  ? `Generate Sisa Buku 6 · KKA - TKJ (${missingInSelectedBook.length} Bab)`
+                  : `Generate Sisa Buku ${selectedBook} (${missingInSelectedBook.length} Bab)`}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -329,12 +354,23 @@ export const FaseFCatalogPanel: React.FC<FaseFCatalogPanelProps> = ({
               : 'text-slate-400 hover:text-white hover:bg-slate-900'
           }`}
         >
-          Semua Buku <span className="tabular-nums">({totalCompletedCount}/45)</span>
+          Semua Buku{' '}
+          <span className="tabular-nums">
+            ({totalCompletedCount}/{TJKT_FASE_F_CATALOG.length})
+          </span>
         </button>
 
         {TJKT_FASE_F_BOOKS.map((book) => {
           const cnt = bookCounts.find((c) => c.bookNumber === book.bookNumber);
           const isActive = selectedBook === book.bookNumber;
+          const shortTabLabel =
+            book.bookNumber === 8
+              ? 'Buku 8 · KKA Umum'
+              : book.bookNumber === 7
+              ? 'Buku 7 · Dasar TJKT Fase E'
+              : book.bookNumber === 6
+              ? 'Buku 6 · KKA TKJ'
+              : `Buku ${book.bookNumber}`;
           return (
             <button
               key={book.id}
@@ -342,11 +378,19 @@ export const FaseFCatalogPanel: React.FC<FaseFCatalogPanelProps> = ({
               onClick={() => setSelectedBook(book.bookNumber)}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 isActive
-                  ? 'bg-blue-600 text-white'
+                  ? book.bookNumber === 8
+                    ? 'bg-violet-600 text-white'
+                    : book.bookNumber === 7
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-blue-600 text-white'
+                  : book.bookNumber === 8
+                  ? 'text-violet-300 hover:text-white hover:bg-violet-950/60'
+                  : book.bookNumber === 7
+                  ? 'text-emerald-300 hover:text-white hover:bg-emerald-950/60'
                   : 'text-slate-400 hover:text-white hover:bg-slate-900'
               }`}
             >
-              Buku {book.bookNumber}{' '}
+              {shortTabLabel}{' '}
               <span className="tabular-nums opacity-85">
                 ({cnt?.ready || 0}/{cnt?.total || 0})
               </span>
@@ -427,7 +471,7 @@ export const FaseFCatalogPanel: React.FC<FaseFCatalogPanelProps> = ({
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Cari materi dalam 45 bab Fase F (mis. VLSM, OTDR, DMZ, OSPF, BIND9, Docker)..."
+          placeholder={`Cari materi dalam ${TJKT_FASE_F_CATALOG.length} bab Fase E & Fase F (mis. Berpikir Komputasional, Literasi Digital, OOP/IoT, Big Data, LLM, Etika KA, Proses Bisnis, Alat Ukur, K3LH 5R)...`}
           className="w-full rounded-lg bg-slate-950 border border-slate-800 focus:border-blue-500 focus:outline-none pl-9 pr-3.5 py-2 text-xs text-slate-100 placeholder-slate-500"
         />
       </div>

@@ -102,6 +102,21 @@ export function normalizeLoadedCmsPost(raw: unknown): ErlanggaCmsPost | null {
       ...(metaObj.legacy_published_at
         ? { legacy_published_at: String(metaObj.legacy_published_at) }
         : {}),
+      ...(metaObj.edition_mode === 'new_from_legacy' || metaObj.edition_mode === 'standard'
+        ? { edition_mode: metaObj.edition_mode }
+        : {}),
+      ...(metaObj.legacy_source_title
+        ? { legacy_source_title: String(metaObj.legacy_source_title) }
+        : {}),
+      ...(metaObj.legacy_source_url
+        ? { legacy_source_url: String(metaObj.legacy_source_url) }
+        : {}),
+      ...(metaObj.legacy_source_published
+        ? { legacy_source_published: String(metaObj.legacy_source_published) }
+        : {}),
+      ...(metaObj.legacy_source_blogger_id
+        ? { legacy_source_blogger_id: String(metaObj.legacy_source_blogger_id) }
+        : {}),
     },
     pendahuluan: {
       teks_pengantar: String(pendObj.teks_pengantar || ''),

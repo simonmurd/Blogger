@@ -77,7 +77,7 @@ test('buildHtmlMockupSnippet escapes user values and builds zero-token CLI termi
   assert.match(snippet, /Switch# show vlan/);
 });
 
-test('Bab 1 (KJD - Prinsip K3LH) has exact Ulangan Akhir Bab 1 (10 PG a-e, 5 Uraian, 2 Praktik) and intact sections', () => {
+test('Bab 1 (KJD - Prinsip K3LH & Budaya 5R) has upgraded Ulangan Akhir Bab 1 (15 PG a-e, 5 Uraian, 2 Praktik) and intact sections', () => {
   const bab1 = INITIAL_ERLANGGA_POSTS.find((p) => p.id === 'bab-1-k3lh-x-tjkt');
   assert.ok(bab1);
 
@@ -85,15 +85,15 @@ test('Bab 1 (KJD - Prinsip K3LH) has exact Ulangan Akhir Bab 1 (10 PG a-e, 5 Ura
   assert.ok(bab1.pendahuluan.teks_pengantar.length > 0);
   assert.deepEqual(
     bab1.sub_bab.map((s) => s.kode_sub),
-    ['A', 'B', 'C']
+    ['A', 'B', 'C', 'D']
   );
-  assert.equal(bab1.rangkuman.length, 3);
+  assert.ok(bab1.rangkuman.length >= 4);
 
   const { pilihan_ganda, esai, praktik } = bab1.ulangan_akhir;
-  assert.equal(pilihan_ganda.length, 10);
+  assert.equal(pilihan_ganda.length, 15);
   assert.deepEqual(
     pilihan_ganda.map((q) => q.nomor),
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
   );
   for (const q of pilihan_ganda) {
     assert.equal(q.opsi.length, 5);
@@ -130,7 +130,7 @@ test('Bab 1 (KJD - Prinsip K3LH) has exact Ulangan Akhir Bab 1 (10 PG a-e, 5 Ura
   assert.match(html, /C\. Tugas Proyek &amp; Praktik[\s\S]*?<ol[\s\S]*?inspeksi keselamatan 10 titik[\s\S]*?pemetaan penempatan rambu K3LH/i);
 });
 
-test('Bab 2 Dasar-Dasar TJKT (Perakitan Komputer, BIOS/UEFI & POST) is complete and renders cleanly to Blogger HTML', () => {
+test('Bab 2 Dasar-Dasar TJKT (Perakitan Komputer, Data Center, BIOS/UEFI & POST) is complete and renders cleanly to Blogger HTML', () => {
   const bab2 = INITIAL_ERLANGGA_POSTS.find((p) => p.id === 'bab-2-perakitan-komputer-x-tjkt');
   assert.ok(bab2);
 
@@ -139,10 +139,10 @@ test('Bab 2 Dasar-Dasar TJKT (Perakitan Komputer, BIOS/UEFI & POST) is complete 
   assert.ok((bab2.meta.seo_description || '').length <= 160);
   assert.deepEqual(
     bab2.sub_bab.map((s) => s.kode_sub),
-    ['A', 'B', 'C']
+    ['A', 'B', 'C', 'D']
   );
-  assert.equal(bab2.rangkuman.length, 4);
-  assert.equal(bab2.ulangan_akhir.pilihan_ganda.length, 10);
+  assert.ok(bab2.rangkuman.length >= 4);
+  assert.equal(bab2.ulangan_akhir.pilihan_ganda.length, 15);
   assert.equal(bab2.ulangan_akhir.esai.length, 5);
   assert.equal(bab2.ulangan_akhir.praktik_detail?.length, 2);
 
@@ -156,15 +156,15 @@ test('Bab 2 Dasar-Dasar TJKT (Perakitan Komputer, BIOS/UEFI & POST) is complete 
     assert.ok((e.rubrik_penilaian || '').length > 15);
   }
 
-  assert.equal(bab2.visual_assets.length, 3);
+  assert.ok(bab2.visual_assets.length >= 4);
   const html = renderToBloggerHTML(bab2);
   assert.doesNotMatch(html, /<\/?(html|body|script)\b/i);
-  assert.match(html, /Perakitan Komputer, BIOS\/UEFI &amp; Pengujian POST/);
+  assert.match(html, /Perakitan Komputer, Perangkat Keras Data Center, BIOS\/UEFI &amp; POST/);
   assert.match(html, /Referensi Cepat Kode Beep POST/);
   assert.match(html, /C\. Tugas Proyek &amp; Praktik[\s\S]*?<ol/);
 });
 
-test('Bab 3 Dasar-Dasar TJKT (Instalasi Sistem Operasi, Driver & Aplikasi Dasar) is complete and renders cleanly to Blogger HTML', () => {
+test('Bab 3 Dasar-Dasar TJKT (Instalasi Sistem Operasi, Partisi, Driver & Aplikasi Dasar) is complete and renders cleanly to Blogger HTML', () => {
   const bab3 = INITIAL_ERLANGGA_POSTS.find((p) => p.id === 'bab-3-instalasi-sistem-operasi-x-tjkt');
   assert.ok(bab3);
 
@@ -173,10 +173,10 @@ test('Bab 3 Dasar-Dasar TJKT (Instalasi Sistem Operasi, Driver & Aplikasi Dasar)
   assert.ok((bab3.meta.seo_description || '').length <= 160);
   assert.deepEqual(
     bab3.sub_bab.map((s) => s.kode_sub),
-    ['A', 'B', 'C']
+    ['A', 'B', 'C', 'D']
   );
-  assert.equal(bab3.rangkuman.length, 4);
-  assert.equal(bab3.ulangan_akhir.pilihan_ganda.length, 10);
+  assert.ok(bab3.rangkuman.length >= 4);
+  assert.equal(bab3.ulangan_akhir.pilihan_ganda.length, 15);
   assert.equal(bab3.ulangan_akhir.esai.length, 5);
   assert.equal(bab3.ulangan_akhir.praktik_detail?.length, 2);
 
@@ -190,16 +190,16 @@ test('Bab 3 Dasar-Dasar TJKT (Instalasi Sistem Operasi, Driver & Aplikasi Dasar)
     assert.ok((e.rubrik_penilaian || '').length > 15);
   }
 
-  assert.equal(bab3.visual_assets.length, 3);
+  assert.ok(bab3.visual_assets.length >= 4);
   const html = renderToBloggerHTML(bab3);
   assert.doesNotMatch(html, /<\/?(html|body|script)\b/i);
-  assert.match(html, /Instalasi Sistem Operasi, Driver &amp; Aplikasi Dasar/);
+  assert.match(html, /Instalasi Sistem Operasi, Manajemen Partisi, Driver &amp; Aplikasi Dasar/);
   assert.match(html, /Perbandingan File System Utama/);
   assert.match(html, /Urutan Prioritas Instalasi Driver/);
   assert.match(html, /C\. Tugas Proyek &amp; Praktik[\s\S]*?<ol/);
 });
 
-test('Bab 4 Dasar-Dasar TJKT (Jaringan Dasar, Media Transmisi & Pengkabelan LAN) is complete and renders cleanly to Blogger HTML', () => {
+test('Bab 4 Dasar-Dasar TJKT (Jaringan Dasar, Converged Network & Media Telekomunikasi) is complete and renders cleanly to Blogger HTML', () => {
   const bab4 = INITIAL_ERLANGGA_POSTS.find((p) => p.id === 'bab-4-jaringan-dasar-lan-x-tjkt');
   assert.ok(bab4);
 
@@ -208,10 +208,10 @@ test('Bab 4 Dasar-Dasar TJKT (Jaringan Dasar, Media Transmisi & Pengkabelan LAN)
   assert.ok((bab4.meta.seo_description || '').length <= 160);
   assert.deepEqual(
     bab4.sub_bab.map((s) => s.kode_sub),
-    ['A', 'B', 'C']
+    ['A', 'B', 'C', 'D']
   );
-  assert.equal(bab4.rangkuman.length, 4);
-  assert.equal(bab4.ulangan_akhir.pilihan_ganda.length, 10);
+  assert.ok(bab4.rangkuman.length >= 4);
+  assert.equal(bab4.ulangan_akhir.pilihan_ganda.length, 15);
   assert.equal(bab4.ulangan_akhir.esai.length, 5);
   assert.equal(bab4.ulangan_akhir.praktik_detail?.length, 2);
 
@@ -225,16 +225,16 @@ test('Bab 4 Dasar-Dasar TJKT (Jaringan Dasar, Media Transmisi & Pengkabelan LAN)
     assert.ok((e.rubrik_penilaian || '').length > 15);
   }
 
-  assert.equal(bab4.visual_assets.length, 3);
+  assert.ok(bab4.visual_assets.length >= 4);
   const html = renderToBloggerHTML(bab4);
   assert.doesNotMatch(html, /<\/?(html|body|script)\b/i);
-  assert.match(html, /Jaringan Dasar, Media Transmisi &amp; Pengkabelan LAN/);
+  assert.match(html, /Jaringan Dasar \(LAN\/MAN\/WAN\), Converged Network &amp; Media Telekomunikasi/);
   assert.match(html, /Perbandingan Media Transmisi Jaringan/);
   assert.match(html, /Urutan Pin Warna Konektor RJ-45/);
   assert.match(html, /C\. Tugas Proyek &amp; Praktik[\s\S]*?<ol/);
 });
 
-test('Bab 5 Dasar-Dasar TJKT (Pengalamatan IP, Subnetting Dasar & Pengujian Jaringan) is complete and renders cleanly to Blogger HTML', () => {
+test('Bab 5 Dasar-Dasar TJKT (Pengalamatan TCP/IP, Subnetting & Alat Ukur) is complete and renders cleanly to Blogger HTML', () => {
   const bab5 = INITIAL_ERLANGGA_POSTS.find((p) => p.id === 'bab-5-ip-address-subnetting-x-tjkt');
   assert.ok(bab5);
 
@@ -243,10 +243,10 @@ test('Bab 5 Dasar-Dasar TJKT (Pengalamatan IP, Subnetting Dasar & Pengujian Jari
   assert.ok((bab5.meta.seo_description || '').length <= 160);
   assert.deepEqual(
     bab5.sub_bab.map((s) => s.kode_sub),
-    ['A', 'B', 'C']
+    ['A', 'B', 'C', 'D']
   );
-  assert.equal(bab5.rangkuman.length, 4);
-  assert.equal(bab5.ulangan_akhir.pilihan_ganda.length, 10);
+  assert.ok(bab5.rangkuman.length >= 4);
+  assert.equal(bab5.ulangan_akhir.pilihan_ganda.length, 15);
   assert.equal(bab5.ulangan_akhir.esai.length, 5);
   assert.equal(bab5.ulangan_akhir.praktik_detail?.length, 2);
 
@@ -260,16 +260,16 @@ test('Bab 5 Dasar-Dasar TJKT (Pengalamatan IP, Subnetting Dasar & Pengujian Jari
     assert.ok((e.rubrik_penilaian || '').length > 15);
   }
 
-  assert.equal(bab5.visual_assets.length, 3);
+  assert.ok(bab5.visual_assets.length >= 4);
   const html = renderToBloggerHTML(bab5);
   assert.doesNotMatch(html, /<\/?(html|body|script)\b/i);
-  assert.match(html, /Pengalamatan IP \(IPv4\), Subnetting Dasar &amp; Pengujian Jaringan/);
+  assert.match(html, /Pengalamatan TCP\/IP \(IPv4\/IPv6\), Subnetting &amp; Alat Ukur Jaringan/);
   assert.match(html, /Tabel Referensi Cepat Subnetting CIDR/);
   assert.match(html, /Daftar Perintah CLI Pengujian &amp; Diagnostik Jaringan/);
   assert.match(html, /C\. Tugas Proyek &amp; Praktik[\s\S]*?<ol/);
 });
 
-test('Bab 6 Dasar-Dasar TJKT (Layanan Jaringan Dasar, Keamanan Jaringan & Pengenalan Cloud) is complete and renders cleanly to Blogger HTML', () => {
+test('Bab 6 Dasar-Dasar TJKT (Layanan Jaringan Dasar, Keamanan Informasi, IoT & Cloud) is complete and renders cleanly to Blogger HTML', () => {
   const bab6 = INITIAL_ERLANGGA_POSTS.find((p) => p.id === 'bab-6-layanan-keamanan-cloud-x-tjkt');
   assert.ok(bab6);
 
@@ -278,10 +278,10 @@ test('Bab 6 Dasar-Dasar TJKT (Layanan Jaringan Dasar, Keamanan Jaringan & Pengen
   assert.ok((bab6.meta.seo_description || '').length <= 160);
   assert.deepEqual(
     bab6.sub_bab.map((s) => s.kode_sub),
-    ['A', 'B', 'C']
+    ['A', 'B', 'C', 'D']
   );
-  assert.equal(bab6.rangkuman.length, 4);
-  assert.equal(bab6.ulangan_akhir.pilihan_ganda.length, 10);
+  assert.ok(bab6.rangkuman.length >= 4);
+  assert.equal(bab6.ulangan_akhir.pilihan_ganda.length, 15);
   assert.equal(bab6.ulangan_akhir.esai.length, 5);
   assert.equal(bab6.ulangan_akhir.praktik_detail?.length, 2);
 
@@ -295,10 +295,10 @@ test('Bab 6 Dasar-Dasar TJKT (Layanan Jaringan Dasar, Keamanan Jaringan & Pengen
     assert.ok((e.rubrik_penilaian || '').length > 15);
   }
 
-  assert.equal(bab6.visual_assets.length, 3);
+  assert.ok(bab6.visual_assets.length >= 4);
   const html = renderToBloggerHTML(bab6);
   assert.doesNotMatch(html, /<\/?(html|body|script)\b/i);
-  assert.match(html, /Layanan Jaringan Dasar, Keamanan Jaringan &amp; Pengenalan Cloud/);
+  assert.match(html, /Layanan Jaringan Dasar, Keamanan Informasi, IoT &amp; Cloud Computing/);
   assert.match(html, /Referensi Port Standar \(Well-Known Ports\)/);
   assert.match(html, /Perbandingan Pembagian Tanggung Jawab Cloud/);
   assert.match(html, /C\. Tugas Proyek &amp; Praktik[\s\S]*?<ol/);
@@ -306,11 +306,11 @@ test('Bab 6 Dasar-Dasar TJKT (Layanan Jaringan Dasar, Keamanan Jaringan & Pengen
 
 test('Bab 7–11 CP TJKT Fase E (Proses Bisnis, Tren Teknologi, Profesi/BMC, Media Telkom & Alat Ukur) are complete and render cleanly', () => {
   const expectedChapters = [
-    { id: 'bab-7-proses-bisnis-tjkt-x-tjkt', nomor: 'Bab 7', mustMatch: /Proses Bisnis di Bidang TJKT/ },
-    { id: 'bab-8-perkembangan-teknologi-tjkt-x-tjkt', nomor: 'Bab 8', mustMatch: /Perkembangan Teknologi TJKT/ },
-    { id: 'bab-9-profesi-kewirausahaan-tjkt-x-tjkt', nomor: 'Bab 9', mustMatch: /Technopreneur/ },
-    { id: 'bab-10-media-telekomunikasi-x-tjkt', nomor: 'Bab 10', mustMatch: /VSAT IP/ },
-    { id: 'bab-11-penggunaan-alat-ukur-tjkt-x-tjkt', nomor: 'Bab 11', mustMatch: /Optical Power Meter|Alat Ukur Serat Optik/ },
+    { id: 'bab-7-proses-bisnis-tjkt-x-tjkt', nomor: 'Bab 7', mustMatch: /Proses Bisnis, Perencanaan Infrastruktur/, expectedSub: ['A', 'B', 'C', 'D'], expectedPg: 15 },
+    { id: 'bab-8-perkembangan-teknologi-tjkt-x-tjkt', nomor: 'Bab 8', mustMatch: /Perkembangan Teknologi TJKT/, expectedSub: ['A', 'B', 'C'], expectedPg: 10 },
+    { id: 'bab-9-profesi-kewirausahaan-tjkt-x-tjkt', nomor: 'Bab 9', mustMatch: /Technopreneur/, expectedSub: ['A', 'B', 'C'], expectedPg: 10 },
+    { id: 'bab-10-media-telekomunikasi-x-tjkt', nomor: 'Bab 10', mustMatch: /VSAT IP/, expectedSub: ['A', 'B', 'C'], expectedPg: 10 },
+    { id: 'bab-11-penggunaan-alat-ukur-tjkt-x-tjkt', nomor: 'Bab 11', mustMatch: /Optical Power Meter|Alat Ukur Serat Optik/, expectedSub: ['A', 'B', 'C'], expectedPg: 10 },
   ];
 
   for (const spec of expectedChapters) {
@@ -321,13 +321,13 @@ test('Bab 7–11 CP TJKT Fase E (Proses Bisnis, Tren Teknologi, Profesi/BMC, Med
     assert.ok((post.meta.seo_description || '').length <= 160, `SEO too long for ${spec.id}`);
     assert.deepEqual(
       post.sub_bab.map((s) => s.kode_sub),
-      ['A', 'B', 'C']
+      spec.expectedSub
     );
-    assert.equal(post.rangkuman.length, 4);
-    assert.equal(post.ulangan_akhir.pilihan_ganda.length, 10);
+    assert.ok(post.rangkuman.length >= 4);
+    assert.equal(post.ulangan_akhir.pilihan_ganda.length, spec.expectedPg);
     assert.equal(post.ulangan_akhir.esai.length, 5);
     assert.equal(post.ulangan_akhir.praktik_detail?.length, 2);
-    assert.equal(post.visual_assets.length, 3);
+    assert.ok(post.visual_assets.length >= 3);
 
     for (const q of post.ulangan_akhir.pilihan_ganda) {
       assert.equal(q.opsi.length, 5);

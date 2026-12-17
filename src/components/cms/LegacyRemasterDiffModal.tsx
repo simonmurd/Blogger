@@ -51,6 +51,10 @@ export const LegacyRemasterDiffModal: React.FC<LegacyRemasterDiffModalProps> = (
 
   const newScore = post.last_audit_report?.fiveGateQc?.totalScore ?? post.last_audit_score ?? 0;
   const delta = newScore - snapshot.originalScore;
+  const isNewPostEdition =
+    post.meta.edition_mode === 'new_from_legacy' ||
+    snapshot.editionMode === 'new_post_from_archive' ||
+    !post.blogger_post_id;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/85 backdrop-blur-sm">
@@ -60,7 +64,9 @@ export const LegacyRemasterDiffModal: React.FC<LegacyRemasterDiffModalProps> = (
           <div className="space-y-1 min-w-0">
             <h3 className="font-display text-base sm:text-lg font-bold text-white flex items-center gap-2">
               <GitCompare className="w-5 h-5 text-cyan-400 shrink-0" />
-              Split Diff Modernisasi Artikel Blogger (Standar Buku Pro)
+              {isNewPostEdition
+                ? 'Perbandingan Arsip Lama vs Draft Postingan Baru (Standar Buku Pro)'
+                : 'Split Diff Modernisasi Artikel Blogger (Standar Buku Pro)'}
             </h3>
             <p className="text-xs text-slate-300 truncate">{snapshot.originalTitle}</p>
           </div>
@@ -122,7 +128,9 @@ export const LegacyRemasterDiffModal: React.FC<LegacyRemasterDiffModalProps> = (
             <span className="text-slate-700" aria-hidden="true">|</span>
             <span className="text-emerald-300 inline-flex items-center gap-1">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              Permalink, Tanggal &amp; {snapshot.originalLabels.length} Label Asli Dipertahankan
+              {isNewPostEdition
+                ? `Mode Postingan Baru — Artikel Lama di Blogger Tetap Utuh (${snapshot.originalLabels.length} Label Disalin)`
+                : `Permalink, Tanggal & ${snapshot.originalLabels.length} Label Asli Dipertahankan`}
             </span>
           </div>
 
@@ -215,12 +223,16 @@ export const LegacyRemasterDiffModal: React.FC<LegacyRemasterDiffModalProps> = (
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-bold text-white whitespace-nowrap shrink-0"
               >
                 <Send className="w-3.5 h-3.5" />
-                Update Postingan Asli di Blogger
+                {isNewPostEdition
+                  ? 'Publikasikan sebagai Postingan Baru (Arsip Utuh)'
+                  : 'Update Postingan Asli di Blogger'}
               </button>
             ) : (
               <div className="flex items-center gap-2">
                 <span className="text-xs text-amber-300 font-medium">
-                  Update URL &amp; ID asli via PATCH?
+                  {isNewPostEdition
+                    ? 'Terbitkan sebagai postingan baru (artikel lama tidak diubah)?'
+                    : 'Update URL & ID asli via PATCH?'}
                 </span>
                 <button
                   type="button"
@@ -238,7 +250,13 @@ export const LegacyRemasterDiffModal: React.FC<LegacyRemasterDiffModalProps> = (
                   }}
                   className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-bold text-white whitespace-nowrap shrink-0"
                 >
-                  {isPublishing ? 'Memperbarui...' : 'Konfirmasi Update Asli'}
+                  {isPublishing
+                    ? isNewPostEdition
+                      ? 'Menerbitkan Post Baru...'
+                      : 'Memperbarui...'
+                    : isNewPostEdition
+                    ? 'Konfirmasi Terbit Post Baru'
+                    : 'Konfirmasi Update Asli'}
                 </button>
               </div>
             )}

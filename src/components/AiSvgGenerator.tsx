@@ -30,6 +30,7 @@ import {
   detectMangledSvgIssues,
   sanitizeTheorySvg,
 } from '../utils/svgSanitizer';
+import { authorizedFetch } from '../firebase/firebaseClient';
 import {
   assembleArticleWithDiagrams,
   extractImageBlocksFromHtml,
@@ -443,7 +444,7 @@ export function AiSvgGenerator() {
     setErrorMsg(null);
     setIsLoading(true);
     try {
-      const response = await fetch('/api/svg-theory', {
+      const response = await authorizedFetch('/api/svg-theory', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -528,7 +529,7 @@ export function AiSvgGenerator() {
     setAnalyzeError(null);
     setIsAnalyzing(true);
     try {
-      const response = await fetch('/api/svg-theory/analyze', {
+      const response = await authorizedFetch('/api/svg-theory/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -591,7 +592,7 @@ export function AiSvgGenerator() {
     setIsFetchingUrl(true);
     setFetchedMeta(null);
     try {
-      const response = await fetch('/api/svg-theory/fetch-url', {
+      const response = await authorizedFetch('/api/svg-theory/fetch-url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: articleUrl.trim() }),
@@ -666,7 +667,7 @@ export function AiSvgGenerator() {
       )
     );
     try {
-      const response = await fetch('/api/svg-theory', {
+      const response = await authorizedFetch('/api/svg-theory', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -783,7 +784,7 @@ export function AiSvgGenerator() {
     setPolishError(null);
     setIsPolishingPro(true);
     try {
-      const response = await fetch('/api/svg-theory/polish-pro', {
+      const response = await authorizedFetch('/api/svg-theory/polish-pro', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

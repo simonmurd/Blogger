@@ -1,14 +1,24 @@
 import { createHash } from 'node:crypto';
 import type {
+  ActiveEditorialRoleId,
   AgentDelegationLog,
   AiProviderId,
   ApiKeySlotId,
   Below100ScanSummary,
   Below100WorkSuggestion,
+  DivisionProgressState,
+  EditorialHandoffReport,
   ErlanggaCmsPost,
   ErlanggaVisualAsset,
   OrchestratorRetryItem,
 } from '../src/types/erlanggaCms.ts';
+import {
+  EditorialDivisionTracker,
+  MAX_EDITORIAL_REVISION_CYCLES,
+  detectWeakestDivisionFromPost,
+  evaluateAuditRevisionVerdict,
+  extractPostEditorialMetrics,
+} from './editorialHandoffTracker.ts';
 import {
   TJKT_FASE_F_BOOKS,
   TJKT_FASE_F_CATALOG,
@@ -21,8 +31,14 @@ import {
 } from './aiKeyPool.ts';
 import { generateCompleteFaseFChapter } from './faseFGenerator.ts';
 import {
+  buildNewPostIdFromLegacy,
+  buildSharedBabWorkspaceBrief,
+  buildSurgicalRevisionPlan,
+  formatSharedBriefForBankSoal,
+  formatSharedBriefForVisualLab,
   runFiveGateErlanggaPipeline,
   type FiveGateLegacySource,
+  type LegacyEditionOutputMode,
 } from './fiveGatePipeline.ts';
 import type { WorkforceRosterSnapshot } from '../src/types/erlanggaCms.ts';
 import {
@@ -99,6 +115,14 @@ export type OrchestratorStreamEvent =
   | {
       type: 'below100_scan';
       scan: Below100ScanSummary;
+    }
+  | {
+      type: 'handoff';
+      handoff: Omit<EditorialHandoffReport, 'ownerUid'>;
+    }
+  | {
+      type: 'division_progress';
+      divisions: DivisionProgressState[];
     }
   | {
       type: 'done';
@@ -205,39 +229,73 @@ export function buildFaseFCatalogPlan(
   posts: ErlanggaCmsPost[]
 ): { summary: string; tasks: OrchestratorTask[] } | null {
   const lower = command.toLowerCase();
+  const mentionsKkaUmumBook =
+    /\b(buku\s*8|kka\s+(?:fase\s*f\s*[-–·]?\s*)?(?:versi\s+)?umum|kka\s+umum|dasar[\s-]+dasar\s+koding\s+dan\s+kecerdasan\s+artifisial)\b/i.test(
+      lower
+    );
+  const mentionsKkaBook =
+    (/\b(buku\s+kka|kka\s+fase\s*f|koding\s+dan\s+kecerdasan\s+artifisial|kka\s*[-–]\s*tkj|kka\s+tkj|buku\s*6)\b/i.test(
+      lower
+    ) &&
+      (!mentionsKkaUmumBook || /\b(buku\s*6|tkj)\b/i.test(lower)));
+  const mentionsDasarTjktFaseEBook =
+    /\b(buku\s*7|buku\s+dasar[\s-]+dasar\s+tjkt|dasar[\s-]+dasar\s+tjkt\s+fase\s*e|tjkt\s+fase\s*e|fase\s*e\s*[-–·]?\s*kelas\s*x|7\s*bab\s+(?:dasar|fase\s*e|tjkt))\b/i.test(
+      lower
+    );
   const mentionsFaseFScope =
-    /\b(fase\s*f|45\s*bab|semua\s*buku|kerangka\s*kurikulum|buku\s*[1-5]|generate\s+massal|susun\s+bab|buat(?:kan)?\s+(?:semua\s+)?bab|lengkapi|belum\s+dibuat|lanjutkan\s+sisa|retry\s*queue|antrean\s+ulang|auto[-\s]?pilot|pabrik\s*konten)\b/i.test(
+    mentionsKkaUmumBook ||
+    mentionsKkaBook ||
+    mentionsDasarTjktFaseEBook ||
+    /\b(fase\s*f|45\s*bab|59\s*bab|66\s*bab|72\s*bab|14\s*bab|semua\s*buku|kerangka\s*kurikulum|buku\s*[1-8]|generate\s+massal|susun\s+bab|buat(?:kan)?\s+(?:semua\s+)?bab|lengkapi|belum\s+dibuat|lanjutkan\s+sisa|retry\s*queue|antrean\s+ulang|auto[-\s]?pilot|pabrik\s*konten|produksi\s+(?:buku|bab))\b/i.test(
       lower
     );
 
   if (!mentionsFaseFScope) return null;
 
-  // Detect if user asks to audit/edit existing posts rather than generate missing Fase F chapters
+  // Detect if user asks to audit/edit existing Kelas X posts rather than generate catalog chapters
   const isPureExistingEdit =
-    /\bkelas\s*x\b/i.test(lower) && !/\bkelas\s*xi\b|\bkelas\s*xii\b|\bfase\s*f\b|\bbuku\s*[1-5]\b/i.test(lower);
+    /\bkelas\s*x\b/i.test(lower) &&
+    !mentionsDasarTjktFaseEBook &&
+    !mentionsKkaUmumBook &&
+    !/\bkelas\s*xi\b|\bkelas\s*xii\b|\bfase\s*f\b|\bbuku\s*[1-8]\b|\bkka\b/i.test(lower);
   if (isPureExistingEdit) return null;
 
   const { chapterMatchMap } = buildFaseFCatalogSnapshot(posts);
 
-  // Extract explicit book numbers and ranges (e.g. "Buku 3", "Buku 1 sampai 5", "Buku 2-4")
+  // Extract explicit book numbers and ranges (e.g. "Buku 3", "Buku 1 sampai 6", "Buku 7", "Buku 8", "Buku KKA Umum")
   const requestedBooks = new Set<number>();
-  for (const m of lower.matchAll(/\bbuku\s*(?:ke[-\s]*)?([1-5])\s*(?:-|–|sampai(?:\s+dengan)?|s\.?d\.?|hingga|to)\s*(?:buku\s*(?:ke[-\s]*)?)?([1-5])\b/gi)) {
+  for (const m of lower.matchAll(/\bbuku\s*(?:ke[-\s]*)?([1-8])\s*(?:-|–|sampai(?:\s+dengan)?|s\.?d\.?|hingga|to)\s*(?:buku\s*(?:ke[-\s]*)?)?([1-8])\b/gi)) {
     const start = Math.min(Number(m[1]), Number(m[2]));
     const end = Math.max(Number(m[1]), Number(m[2]));
     for (let b = start; b <= end; b++) requestedBooks.add(b);
   }
-  for (const m of lower.matchAll(/\bbuku\s*(?:ke[-\s]*)?([1-5])\b/gi)) {
+  for (const m of lower.matchAll(/\bbuku\s*(?:ke[-\s]*)?([1-8])\b/gi)) {
     requestedBooks.add(Number(m[1]));
   }
-  if (/\b(?:semua\s+buku|seluruh\s+buku|5\s+buku|45\s+bab)\b/i.test(lower)) {
+  if (mentionsKkaBook) {
+    requestedBooks.add(6);
+  }
+  if (mentionsDasarTjktFaseEBook) {
+    requestedBooks.add(7);
+  }
+  if (mentionsKkaUmumBook) {
+    requestedBooks.add(8);
+  }
+  if (/\b(?:semua\s+buku|seluruh\s+buku|8\s+buku|72\s+bab)\b/i.test(lower)) {
     requestedBooks.clear();
+  } else if (/\b(?:7\s+buku|66\s+bab)\b/i.test(lower) && !requestedBooks.has(8)) {
+    requestedBooks.clear();
+    for (let b = 1; b <= 7; b++) requestedBooks.add(b);
+  } else if (/\b(?:[56]\s+buku|45\s+bab|59\s+bab)\b/i.test(lower) && !requestedBooks.has(7) && !requestedBooks.has(8)) {
+    requestedBooks.clear();
+    for (let b = 1; b <= 6; b++) requestedBooks.add(b);
   }
 
-  // Extract explicit chapter numbers and ranges (e.g. "Bab 9", "Bab 1-3", "Bab 5 sampai 9")
+  // Extract explicit chapter numbers and ranges (e.g. "Bab 9", "Bab 1-14", "Bab 5 sampai 14")
   const requestedBabNums = new Set<number>();
   for (const m of lower.matchAll(/\bbab\s*(?:ke[-\s]*)?(\d{1,2})\s*(?:-|–|sampai(?:\s+dengan)?|s\.?d\.?|hingga|to)\s*(?:bab\s*(?:ke[-\s]*)?)?(\d{1,2})\b/gi)) {
     const start = Math.max(1, Math.min(Number(m[1]), Number(m[2])));
-    const end = Math.min(12, Math.max(Number(m[1]), Number(m[2])));
+    const end = Math.min(16, Math.max(Number(m[1]), Number(m[2])));
     for (let c = start; c <= end; c++) requestedBabNums.add(c);
   }
   for (const m of lower.matchAll(/\bbab\s*(?:ke[-\s]*)?(\d{1,2})\b/gi)) {
@@ -245,7 +303,7 @@ export function buildFaseFCatalogPlan(
   }
 
   const wantsMissingOnly =
-    /\b(belum\s*dibuat|sisa|kurang|lanjutkan|missing|lengkap[ia])\b/i.test(lower) ||
+    /\b(belum\s*dibuat|sisa|kurang|lanjutkan|missing|lengkap[ia]|bertahap)\b/i.test(lower) ||
     requestedBabNums.size === 0;
   const forceIncludeMatched =
     requestedBabNums.size > 0 &&
@@ -273,7 +331,7 @@ export function buildFaseFCatalogPlan(
   // Respect explicit batch count limit if user wrote e.g. "5 bab berikutnya"
   const limitMatch = lower.match(/\b(\d{1,2})\s+bab\s+(?:berikutnya|saja|pertama|teratas|maksimal)\b/i);
   if (limitMatch) {
-    const cap = Math.max(1, Math.min(45, Number(limitMatch[1])));
+    const cap = Math.max(1, Math.min(60, Number(limitMatch[1])));
     candidates = candidates.slice(0, cap);
   }
 
@@ -294,12 +352,18 @@ export function buildFaseFCatalogPlan(
   }));
 
   const bookDesc =
-    requestedBooks.size > 0
+    requestedBooks.size === 1 && requestedBooks.has(8)
+      ? 'Buku 8 · KKA Fase F - Versi Umum (SMA/MA/SMK/MAK, 6 Bab)'
+      : requestedBooks.size === 1 && requestedBooks.has(7)
+      ? 'Buku 7 · Dasar-Dasar TJKT Fase E - Kelas X (7 Bab)'
+      : requestedBooks.size === 1 && requestedBooks.has(6)
+      ? 'Buku 6 · KKA Fase F - TKJ (14 Bab)'
+      : requestedBooks.size > 0
       ? `Buku ${Array.from(requestedBooks).sort().join(', ')}`
-      : 'Fase F (Buku 1–5)';
+      : 'Kurikulum TJKT & KKA (Buku 1–8)';
 
   return {
-    summary: `Rencana delegasi massal ${bookDesc}: ${tasks.length} bab akan disusun lengkap (Materi + SVG + 15 Soal QA) dan disimpan otomatis ke Firebase Firestore.`,
+    summary: `Rencana delegasi massal ${bookDesc}: ${tasks.length} bab akan disusun lengkap melewati 5-Gate Pipeline (3–5 sub-bab, kode/CLI, SVG & 15 Soal HOTS) dan disimpan otomatis ke Firebase Firestore.`,
     tasks,
   };
 }
@@ -620,6 +684,7 @@ export async function runMultiAgentOrchestration(params: {
   activePostId?: string;
   autoPilot?: boolean;
   legacyPosts?: FiveGateLegacySource[];
+  legacyOutputMode?: LegacyEditionOutputMode;
   targetChapterIds?: string[];
   scanMode?: Below100ScanMode;
   disabledSlots: Set<string>;
@@ -635,6 +700,7 @@ export async function runMultiAgentOrchestration(params: {
     activePostId,
     autoPilot = false,
     legacyPosts = [],
+    legacyOutputMode,
     targetChapterIds,
     scanMode,
     disabledSlots,
@@ -648,6 +714,18 @@ export async function runMultiAgentOrchestration(params: {
   const runId = `run-${Date.now()}-${createHash('sha1').update(command).digest('hex').slice(0, 6)}`;
   const mkLogId = (idx: number) => `log-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
   let logSeq = 0;
+
+  const tracker = new EditorialDivisionTracker({
+    runId,
+    onHandoff: (handoff) => emit({ type: 'handoff', handoff }),
+    onProgress: (divisions) => emit({ type: 'division_progress', divisions }),
+  });
+  tracker.updateDivision('orchestrator', {
+    status: 'bekerja',
+    activeTask: command.slice(0, 140),
+    progressPercent: 10,
+    lastSummary: 'Menganalisis instruksi redaksi dan membagi tugas ke 4 divisi spesialis.',
+  });
 
   const emitWorkforceSnapshot = () => {
     emit({
@@ -715,12 +793,23 @@ export async function runMultiAgentOrchestration(params: {
     const upgradeChapterTo100 = async (
       currentPost: ErlanggaCmsPost,
       suggestion: Below100WorkSuggestion,
-      roundNum: number
-    ): Promise<{ post: ErlanggaCmsPost; primaryProvider: AiProviderId; primarySlot: string; divisionsUsed: string[] }> => {
+      roundNum: number,
+      maxCyclesForRun: number
+    ): Promise<{
+      post: ErlanggaCmsPost;
+      primaryProvider: AiProviderId;
+      primarySlot: string;
+      divisionsUsed: string[];
+      verdictStatus: EditorialHandoffReport['status'];
+      needsManualReview: boolean;
+      reviewReason?: string;
+    }> => {
       let working = normalizeSeoAndRubricGuards(currentPost);
       let primaryProvider: AiProviderId = 'gemini';
       let primarySlot = 'QA_SYNC';
       const divisionsUsed: string[] = [];
+      const chapterLabel = `${working.meta.nomor_bab} · ${working.meta.judul_bab}`;
+      let lastFallbackError = '';
 
       const onSubFailover = (role: string) => (trace: PoolAttemptTrace) => {
         emit({
@@ -733,7 +822,7 @@ export async function runMultiAgentOrchestration(params: {
             provider: trace.provider,
             keySlotId: trace.slotId,
             chapterId: working.id,
-            chapterTitle: `${working.meta.nomor_bab} · ${working.meta.judul_bab}`,
+            chapterTitle: chapterLabel,
             status: 'failover',
             detail: trace.message,
             timestampIso: new Date().toISOString(),
@@ -755,15 +844,51 @@ export async function runMultiAgentOrchestration(params: {
         initialFiveGate.breakdown.bahasaHtml < 15 ||
         textGaps.length > 0;
 
-      // 1. Divisi Editor Materi & SEO
+      const firstDivision: ActiveEditorialRoleId = needsMateri
+        ? 'materi_seo'
+        : suggestion.recommendedDivision;
+      tracker.recordHandoff({
+        fromRole: 'orchestrator',
+        toRole: firstDivision,
+        chapterId: working.id,
+        chapterTitle: chapterLabel,
+        status: roundNum > 1 ? 'revisi' : 'selesai',
+        summary: `Menugaskan siklus ${roundNum}/${maxCyclesForRun} untuk ${chapterLabel} (skor awal ${suggestion.currentScore}/100): ${suggestion.primaryIssue}.`,
+        metrics: extractPostEditorialMetrics(working, {
+          scoreBefore: suggestion.currentScore,
+          revisionCycle: roundNum,
+          maxRevisionCycles: maxCyclesForRun,
+        }),
+        providerUsed: 'ORCHESTRATOR',
+        senderProgressPercent: Math.min(95, roundNum * 30),
+        receiverNextTask: `Siklus ${roundNum}/${maxCyclesForRun}: ${suggestion.primaryIssue}`,
+      });
+
+      // 1. Divisi Editor Materi & SEO (Surgical revision on deficient sub-babs when structure >= 3)
       if (needsMateri && !signal?.aborted) {
         divisionsUsed.push('Divisi Editor Materi & SEO');
+        let materiFallbackReason = '';
+        let materiSlotLabel = 'FALLBACK_GUARD';
+        const surgicalPlan = buildSurgicalRevisionPlan(working, initialFiveGate);
+        const isSurgicalSubEdit =
+          working.sub_bab.length >= 3 &&
+          surgicalPlan.deficientSubBabs.length > 0 &&
+          surgicalPlan.deficientSubBabs.length < working.sub_bab.length;
+
+        tracker.updateDivision('materi_seo', {
+          status: 'bekerja',
+          activeChapterTitle: chapterLabel,
+          activeTask: isSurgicalSubEdit
+            ? `Revisi tepat sasaran Sub-Bab ${surgicalPlan.deficientSubBabs.map((d) => d.kodeSub).join(', ')} (${countPostWords(working)} kata)`
+            : `Menyusun/mendalami 3–5 sub-bab & CLI (${countPostWords(working)} kata)`,
+          progressPercent: 35,
+        });
         const targetSubCount = Math.min(5, Math.max(3, working.sub_bab.length >= 3 ? working.sub_bab.length : 4));
-        const targetSubCodes = Array.from({ length: targetSubCount }, (_, idx) =>
-          String.fromCharCode(65 + idx)
-        );
-        const existingSubs = targetSubCodes.map((code, idx) => {
-          const found = working.sub_bab[idx];
+        const targetSubCodes = isSurgicalSubEdit
+          ? surgicalPlan.deficientSubBabs.map((d) => d.kodeSub)
+          : Array.from({ length: targetSubCount }, (_, idx) => String.fromCharCode(65 + idx));
+        const existingSubs = targetSubCodes.map((code) => {
+          const found = working.sub_bab.find((s) => s.kode_sub === code);
           return {
             kode_sub: found?.kode_sub || code,
             judul_sub: found?.judul_sub || `${working.meta.judul_bab} — Bagian ${code}`,
@@ -785,19 +910,20 @@ export async function runMultiAgentOrchestration(params: {
             maxTokens: 7800,
             systemPrompt:
               'Anda adalah Kepala Divisi Editor Materi & SEO berstandar Buku Teks Erlangga SMK TJKT. ' +
-              'Tingkatkan bab ini agar mencapai skor sempurna 100/100 pada Audit SEO dan QC 5 Gerbang dengan kedalaman materi 1.500–2.500 kata. ' +
-              'Anda bebas menyusun 3 hingga 5 sub-bab (kode A sampai C/D/E sesuai cakupan topik: konsep & standar, arsitektur/topologi, implementasi & CLI, troubleshooting/optimasi, studi kasus keamanan). ' +
+              (isSurgicalSubEdit
+                ? 'Lakukan REVISI TEPAT SASARAN (surgical edit) HANYA pada sub-bab dan komponen yang lemah tanpa menulis ulang sub-bab lain yang sudah bagus. '
+                : 'Tingkatkan bab ini agar mencapai skor sempurna 100/100 pada Audit SEO dan QC 5 Gerbang dengan kedalaman materi 1.500–2.500 kata. Anda bebas menyusun 3 hingga 5 sub-bab (kode A sampai C/D/E sesuai cakupan topik: konsep & standar, arsitektur/topologi, implementasi & CLI, troubleshooting/optimasi, studi kasus keamanan). ') +
               'WAJIB mengembalikan JSON valid dengan struktur: ' +
               '{ "changeSummary": string, "meta": { "judul_bab": string (30-74 karakter), "seo_description": string (100-150 karakter), "kd_pengetahuan": string, "kd_keterampilan": string, "labels": string[] (>=2 label) }, ' +
               '"pendahuluan": { "teks_pengantar": string (>=90 karakter, studi kasus industri), "pertanyaan_pemantik": string }, ' +
-              `"sub_bab_updates": [${targetSubCount} atau 3-5 item kode_sub "${targetSubCodes.join('", "')}": { "kode_sub": string, "judul_sub": string, "uraian_html": string (420–620 kata per sub-bab, total bab 1.500–2.500 kata; jelaskan MENGAPA mekanisme bekerja dan BAGAIMANA menerapkannya di lapangan; pecah ke beberapa <h3>, <p> pendek <= 85 kata, <ul>/<ol>, minimal satu <table> perbandingan lengkap <tr><th><td>, dan blok perintah CLI akurat dalam <pre><code>...</code></pre>), "info_tik": string (>=30 karakter), "arti_kata": [{ "istilah": string, "definisi": string }], "contoh_soal": { "soal": string (>=25 karakter), "penyelesaian": string (>=30 karakter) }, "zona_aktivitas": { "uji_pengetahuan": string[], "praktikum": string[], "eksperimen": string[] } }], ` +
+              `"sub_bab_updates": [${isSurgicalSubEdit ? `HANYA sub-bab berikut: "${targetSubCodes.join('", "')}"` : `${targetSubCount} atau 3-5 item kode_sub "${targetSubCodes.join('", "')}"`}: { "kode_sub": string, "judul_sub": string, "uraian_html": string (420–620 kata per sub-bab, total bab 1.500–2.500 kata; jelaskan MENGAPA mekanisme bekerja dan BAGAIMANA menerapkannya di lapangan; pecah ke beberapa <h3>, <p> pendek <= 85 kata, <ul>/<ol>, minimal satu <table> perbandingan lengkap <tr><th><td>, dan blok perintah CLI akurat dalam <pre><code>...</code></pre>), "info_tik": string (>=30 karakter), "arti_kata": [{ "istilah": string, "definisi": string }], "contoh_soal": { "soal": string (>=25 karakter), "penyelesaian": string (>=30 karakter) }, "zona_aktivitas": { "uji_pengetahuan": string[], "praktikum": string[], "eksperimen": string[] } }], ` +
               '"rangkuman": [4 hingga 6 poin ringkas padat (>=20 karakter per poin)] }.',
             userPrompt:
               `Putaran Perbaikan #${roundNum} untuk Bab Skor ${suggestion.currentScore}/100:\n` +
               `Nomor Bab: ${working.meta.nomor_bab}\nJudul: ${working.meta.judul_bab}\nMapel: ${working.meta.mapel}\n` +
               `Total Kata Saat Ini: ${countPostWords(working)} kata (target 1.500–2.500 kata)\n` +
-              `Masalah Terdeteksi: ${suggestion.issues.join(' | ')}\n` +
-              `Sub-Bab Saat Ini (${working.sub_bab.length}):\n${JSON.stringify(existingSubs)}`,
+              `Catatan Revisi Spesifik: ${(surgicalPlan.notesByDivision.materi_seo.length > 0 ? surgicalPlan.notesByDivision.materi_seo : suggestion.issues).join(' | ')}\n` +
+              `${isSurgicalSubEdit ? `HANYA sub-bab yang perlu direvisi (${existingSubs.length}/${working.sub_bab.length}):` : `Sub-Bab Saat Ini (${working.sub_bab.length}):`}\n${JSON.stringify(existingSubs)}`,
             parseAndValidate: (rawText) =>
               parseStructuredJsonObject<TargetedEditPatch & { changeSummary?: string }>(
                 rawText,
@@ -810,9 +936,13 @@ export async function runMultiAgentOrchestration(params: {
 
           primaryProvider = materiRes.provider;
           primarySlot = `${materiRes.engine.toUpperCase()} (${materiRes.slotId})`;
+          materiSlotLabel = primarySlot;
           working = applyTargetedEditPatch(working, materiRes.data);
           working = normalizeSeoAndRubricGuards(working);
         } catch (materiErr: unknown) {
+          materiFallbackReason =
+            materiErr instanceof Error ? materiErr.message.slice(0, 180) : 'timeout/kuota AI';
+          lastFallbackError = materiFallbackReason;
           emit({
             type: 'log',
             log: {
@@ -823,9 +953,9 @@ export async function runMultiAgentOrchestration(params: {
               provider: 'gemini',
               keySlotId: 'FALLBACK_GUARD',
               chapterId: working.id,
-              chapterTitle: `${working.meta.nomor_bab} · ${working.meta.judul_bab}`,
+              chapterTitle: chapterLabel,
               status: 'failover',
-              detail: `Divisi Editor Materi mengalami kendala AI (${materiErr instanceof Error ? materiErr.message.slice(0, 120) : 'timeout'}), menerapkan pengamanan struktur lokal...`,
+              detail: `Divisi Editor Materi mengalami kendala AI (${materiFallbackReason.slice(0, 120)}), menerapkan pengamanan struktur lokal...`,
               timestampIso: new Date().toISOString(),
             },
           });
@@ -903,6 +1033,26 @@ export async function runMultiAgentOrchestration(params: {
             uraian_html: `${working.sub_bab[1].uraian_html}\n<h3>Contoh Perintah CLI Verifikasi Standar</h3><pre><code># Verifikasi status konfigurasi &amp; konektivitas sistem\nip address show\nss -tulnp\nping -c 4 8.8.8.8</code></pre>`,
           };
         }
+
+        const materiWordsNow = countPostWords(working);
+        tracker.recordHandoff({
+          fromRole: 'materi_seo',
+          toRole: 'visual_svg',
+          chapterId: working.id,
+          chapterTitle: chapterLabel,
+          status: materiFallbackReason ? 'kendala_fallback' : 'selesai',
+          summary: materiFallbackReason
+            ? `Materi diamankan via struktur lokal (${materiWordsNow} kata, ${working.sub_bab.length} sub-bab) karena kendala provider; dilanjutkan ke Divisi Visual & SVG Lab.`
+            : `Materi & SEO diperdalam menjadi ${materiWordsNow} kata (${working.sub_bab.length} sub-bab, CLI & tabel lengkap); diserahkan ke Divisi Visual & SVG Lab.`,
+          errorReason: materiFallbackReason || undefined,
+          metrics: extractPostEditorialMetrics(working, {
+            scoreBefore: suggestion.currentScore,
+            revisionCycle: roundNum,
+            maxRevisionCycles: maxCyclesForRun,
+          }),
+          providerUsed: materiSlotLabel,
+          receiverNextTask: 'Validasi & lengkapi diagram <svg> hero/inline',
+        });
       }
 
       // 2. Divisi Visual & SVG Lab
@@ -920,6 +1070,14 @@ export async function runMultiAgentOrchestration(params: {
 
       if (needsSvg && !signal?.aborted) {
         divisionsUsed.push('Divisi Visual & SVG Lab');
+        let svgFallbackUsed = false;
+        let svgSlotLabel = 'SVG_VALIDATOR';
+        tracker.updateDivision('visual_svg', {
+          status: 'bekerja',
+          activeChapterTitle: chapterLabel,
+          activeTask: `Menyusun/validasi SVG (${missingInlineSubKodes.length} inline kurang)`,
+          progressPercent: 45,
+        });
         // Clean/repair existing visual_assets first (captions, titles, invalid raster/SVG)
         const repairedAssets: ErlanggaVisualAsset[] = working.visual_assets.map((asset, idx) => {
           const safeTitle = String(asset.judul || '').trim() || `Diagram Konsep ${working.meta.judul_bab} #${idx + 1}`;
@@ -966,9 +1124,7 @@ export async function runMultiAgentOrchestration(params: {
           let heroSvgCode = '';
           let heroCaption = `Diagram arsitektur dan alur konsep inti ${working.meta.judul_bab}.`;
           try {
-            const subDigest = working.sub_bab
-              .map((s) => `${s.kode_sub}. ${s.judul_sub}`)
-              .join(' · ');
+            const visualSharedBrief = formatSharedBriefForVisualLab(buildSharedBabWorkspaceBrief(working));
             const svgSmartRes = await sharedAiKeyPool.executeWithSmartRetry<{
               caption: string;
               svg: string;
@@ -980,7 +1136,7 @@ export async function runMultiAgentOrchestration(params: {
               jsonMode: true,
               maxTokens: 4500,
               systemPrompt: `${svgSystemInstruction}\n\nKembalikan HANYA JSON valid: { "caption": string, "svgCode": string }.`,
-              userPrompt: `Judul Bab: ${working.meta.judul_bab}\nMapel: ${working.meta.mapel}\nSub-Bab: ${subDigest}`,
+              userPrompt: `${visualSharedBrief}\n\nBuat diagram Hero <svg viewBox="0 0 800 420"> yang benar-benar mencerminkan sub-bab, protokol, dan skenario naskah di atas.`,
               parseAndValidate: (rawText) => {
                 let parsedSvg: { caption?: string; svgCode?: string } = {};
                 try {
@@ -1006,11 +1162,14 @@ export async function runMultiAgentOrchestration(params: {
             });
             heroSvgCode = svgSmartRes.data.svg;
             heroCaption = svgSmartRes.data.caption;
+            svgSlotLabel = `${svgSmartRes.engine.toUpperCase()} (${svgSmartRes.slotId})`;
             if (!divisionsUsed.includes('Divisi Editor Materi & SEO')) {
               primaryProvider = svgSmartRes.provider;
-              primarySlot = `${svgSmartRes.engine.toUpperCase()} (${svgSmartRes.slotId})`;
+              primarySlot = svgSlotLabel;
             }
           } catch {
+            svgFallbackUsed = true;
+            svgSlotLabel = 'SVG_FALLBACK_ENGINE';
             heroSvgCode = scopeSvgDefsIds(
               sanitizeTheorySvg(
                 buildContextualNetworkSvgFallback({
@@ -1112,6 +1271,26 @@ export async function runMultiAgentOrchestration(params: {
           ...working,
           visual_assets: repairedAssets,
         };
+
+        const postSvgMetrics = extractPostEditorialMetrics(working, {
+          scoreBefore: suggestion.currentScore,
+          revisionCycle: roundNum,
+          maxRevisionCycles: maxCyclesForRun,
+        });
+        tracker.recordHandoff({
+          fromRole: 'visual_svg',
+          toRole: 'qa_bank_soal',
+          chapterId: working.id,
+          chapterTitle: chapterLabel,
+          status: svgFallbackUsed ? 'kendala_fallback' : 'selesai',
+          summary: svgFallbackUsed
+            ? `Diagram <svg> diamankan melalui generator kontekstual lokal (${postSvgMetrics.svgCount || 0} SVG valid); diteruskan ke Divisi Bank Soal.`
+            : `Visual & SVG Lab menuntaskan ${postSvgMetrics.svgCount || 0} diagram <svg> responsif valid; diteruskan ke Divisi Bank Soal.`,
+          errorReason: svgFallbackUsed ? 'Provider AI SVG sedang limit/timeout, fallback kontekstual digunakan.' : undefined,
+          metrics: postSvgMetrics,
+          providerUsed: svgSlotLabel,
+          receiverNextTask: 'Verifikasi & lengkapi 15 PG HOTS, 5 Esai, 2 Praktik',
+        });
       }
 
       // 3. Divisi Bank Soal (Ensure >= 15 complete PG HOTS, 5 Esai, 2 Praktik)
@@ -1125,9 +1304,16 @@ export async function runMultiAgentOrchestration(params: {
 
       if (needsQuiz && !signal?.aborted) {
         divisionsUsed.push('Divisi Bank Soal');
-        const digest = working.sub_bab
-          .map((s) => `${s.kode_sub}. ${s.judul_sub}: ${stripHtmlToTheoryText(s.uraian_html).slice(0, 650)}`)
-          .join('\n');
+        let quizFallbackUsed = false;
+        let quizSlotLabel = 'BANK_SOAL_GUARD';
+        tracker.updateDivision('qa_bank_soal', {
+          status: 'bekerja',
+          activeChapterTitle: chapterLabel,
+          activeTask: `Melengkapi soal HOTS (${preQuizQc.mcCount}/15 PG)`,
+          progressPercent: 50,
+        });
+        const quizSharedBrief = formatSharedBriefForBankSoal(buildSharedBabWorkspaceBrief(working));
+        const digest = quizSharedBrief.slice(0, 14000);
 
         let candidateUlangan = working.ulangan_akhir;
         try {
@@ -1144,10 +1330,10 @@ export async function runMultiAgentOrchestration(params: {
               'Anda adalah Kepala Divisi Bank Soal SMK TJKT Simonmurd berstandar Penerbit Erlangga. ' +
               'Susun JSON valid dengan struktur WAJIB:\n' +
               '{ "ringkasan_cakupan": string, ' +
-              '"pilihan_ganda": [15 soal (5 C1-C2, 6 C3-C4, 4 C5 HOTS): { "nomor": 1..15, "pertanyaan": string (>=20 karakter), "opsi": [5 opsi string bersih tanpa awalan a./b.], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string (>=25 karakter) }], ' +
+              '"pilihan_ganda": [15 soal (5 C1-C2, 6 C3-C4 merujuk CLI & diagram SVG bab, 4 C5 HOTS): { "nomor": 1..15, "pertanyaan": string (>=20 karakter), "opsi": [5 opsi string bersih tanpa awalan a./b.], "kunci": "a"|"b"|"c"|"d"|"e", "pembahasan": string (>=25 karakter) }], ' +
               '"esai": [5 soal: { "nomor": 1..5, "pertanyaan": string (>=15 karakter), "kunci_jawaban": string (>=20 karakter), "rubrik_penilaian": string }], ' +
               '"praktik_detail": [2 tugas proyek: { "nomor": 1..2, "judul": string, "instruksi": string (>=25 karakter), "panduan_kerja": string, "rubrik_penilaian": string }] }.',
-            userPrompt: `Mapel: ${working.meta.mapel}\nJudul Bab: ${working.meta.judul_bab}\nSub-Bab & Ringkasan Materi:\n${digest}`,
+            userPrompt: `${digest}`,
             parseAndValidate: (rawText) => {
               const parsed = parseStructuredJsonObject<Record<string, unknown>>(
                 rawText,
@@ -1174,9 +1360,10 @@ export async function runMultiAgentOrchestration(params: {
               15
             ),
           };
+          quizSlotLabel = `${quizRes.engine.toUpperCase()} (${quizRes.slotId})`;
           if (divisionsUsed.length === 1) {
             primaryProvider = quizRes.provider;
-            primarySlot = `${quizRes.engine.toUpperCase()} (${quizRes.slotId})`;
+            primarySlot = quizSlotLabel;
           }
 
           if (candidateUlangan.pilihan_ganda.length < 15 && !signal?.aborted) {
@@ -1218,15 +1405,41 @@ export async function runMultiAgentOrchestration(params: {
             }
           }
         } catch {
-          // Deterministic fallback ensures chapter never gets stuck under 15 questions
+          quizFallbackUsed = true;
+          quizSlotLabel = 'BANK_SOAL_FALLBACK';
         }
 
         const completedUlangan = ensureFifteenBankSoalQuestions(candidateUlangan, working);
         working = applyBankSoalToPost(working, completedUlangan);
+
+        tracker.recordHandoff({
+          fromRole: 'qa_bank_soal',
+          toRole: 'qa_auditor',
+          chapterId: working.id,
+          chapterTitle: chapterLabel,
+          status: quizFallbackUsed ? 'kendala_fallback' : 'selesai',
+          summary: quizFallbackUsed
+            ? `Bank Soal melengkapi ${working.ulangan_akhir.pilihan_ganda.length} PG + ${working.ulangan_akhir.esai.length} Esai melalui pengaman lokal; diserahkan ke AI QA Auditor.`
+            : `Bank Soal menyelesaikan ${working.ulangan_akhir.pilihan_ganda.length} PG HOTS, ${working.ulangan_akhir.esai.length} Esai, dan 2 Praktik; diserahkan ke AI QA Auditor.`,
+          errorReason: quizFallbackUsed ? 'Provider AI Bank Soal mengalami limit/timeout, pengaman lokal digunakan.' : undefined,
+          metrics: extractPostEditorialMetrics(working, {
+            scoreBefore: suggestion.currentScore,
+            revisionCycle: roundNum,
+            maxRevisionCycles: maxCyclesForRun,
+          }),
+          providerUsed: quizSlotLabel,
+          receiverNextTask: 'Sidang Redaksi Audit 5 Gerbang & penetapan skor',
+        });
       }
 
-      // 4. Divisi AI QA Auditor (Final verification + score stamping)
+      // 4. Divisi AI QA Auditor (Final verification + score stamping + bounded revision verdict)
       divisionsUsed.push('Divisi AI QA Auditor');
+      tracker.updateDivision('qa_auditor', {
+        status: 'bekerja',
+        activeChapterTitle: chapterLabel,
+        activeTask: `Audit 5 Gerbang & evaluasi siklus ${roundNum}/${maxCyclesForRun}`,
+        progressPercent: 70,
+      });
       working = normalizeSeoAndRubricGuards(working);
       const finalProReport = buildProBloggerAuditReport(working);
       const finalFiveGateQc = evaluateFiveGateQc(working, {
@@ -1239,6 +1452,18 @@ export async function runMultiAgentOrchestration(params: {
       });
 
       const finalScore = Math.min(finalProReport.publicationScore, finalFiveGateQc.totalScore);
+      const weakest = detectWeakestDivisionFromPost(working);
+      const verdict = evaluateAuditRevisionVerdict({
+        chapterTitle: chapterLabel,
+        scoreBefore: suggestion.currentScore,
+        scoreAfter: finalScore,
+        cycle: roundNum,
+        maxCycles: maxCyclesForRun,
+        weakestDivision: weakest.division,
+        weakestReason: weakest.reason,
+        hadFallbackError: lastFallbackError || undefined,
+      });
+
       const finalPost: ErlanggaCmsPost = {
         ...working,
         status: working.blogger_post_id ? 'needs_sync' : working.status,
@@ -1251,6 +1476,8 @@ export async function runMultiAgentOrchestration(params: {
           overallSummary:
             finalScore >= 100
               ? `Terverifikasi 100/100 lintas Audit Pro Blogger & 5 Gerbang Erlangga oleh ${divisionsUsed.join(', ')}.`
+              : verdict.status === 'perlu_tinjauan'
+              ? `Perlu Tinjauan Lanjutan (skor ${finalScore}/100 setelah ${roundNum}/${maxCyclesForRun} siklus revisi otomatis): ${weakest.reason}`
               : `Skor meningkat ke ${finalScore}/100 setelah ditangani ${divisionsUsed.join(', ')}.`,
         },
         catatan_audit_ai: [
@@ -1260,11 +1487,34 @@ export async function runMultiAgentOrchestration(params: {
         ].slice(0, 20),
       };
 
+      tracker.recordHandoff({
+        fromRole: 'qa_auditor',
+        toRole: verdict.toRole,
+        chapterId: finalPost.id,
+        chapterTitle: chapterLabel,
+        status: verdict.status,
+        summary: verdict.summary,
+        errorReason: verdict.errorReason,
+        metrics: extractPostEditorialMetrics(finalPost, {
+          scoreBefore: suggestion.currentScore,
+          scoreAfter: finalScore,
+          revisionCycle: roundNum,
+          maxRevisionCycles: maxCyclesForRun,
+        }),
+        providerUsed: primarySlot,
+        receiverNextTask: verdict.shouldContinueRevision
+          ? `Revisi siklus ${roundNum + 1}/${maxCyclesForRun}: ${weakest.reason}`
+          : undefined,
+      });
+
       return {
         post: finalPost,
         primaryProvider,
         primarySlot,
         divisionsUsed,
+        verdictStatus: verdict.status,
+        needsManualReview: verdict.status === 'perlu_tinjauan',
+        reviewReason: verdict.errorReason,
       };
     };
 
@@ -1342,20 +1592,31 @@ export async function runMultiAgentOrchestration(params: {
         auditedInSessionIds: auditedInRunIds,
       });
       emit({ type: 'below100_scan', scan: postAuditScan });
+      const auditSummary =
+        postAuditScan.below100Count === 0
+          ? `Seluruh ${postAuditScan.totalChapters} bab tersimpan sudah mencapai skor sempurna 100/100.`
+          : `Pemindaian selesai: ${postAuditScan.below100Count} bab berskor < 100/100 (Sudah Diaudit: ${postAuditScan.auditedBelow100Count}, Belum Diaudit: ${postAuditScan.unauditedCount}, Tuntas 100/100: ${postAuditScan.perfectCount}).`;
+      tracker.updateDivision('qa_auditor', {
+        status: 'selesai',
+        progressPercent: 100,
+        completedCount: postAuditScan.totalChapters,
+        lastSummary: auditSummary,
+      });
+      tracker.finalizeRun(auditSummary, postAuditScan.below100Count > 0);
       emit({
         type: 'done',
         runId,
         updatedCount: updatedIds.size,
-        summary:
-          postAuditScan.below100Count === 0
-            ? `Seluruh ${postAuditScan.totalChapters} bab tersimpan sudah mencapai skor sempurna 100/100.`
-            : `Pemindaian selesai: ${postAuditScan.below100Count} bab berskor < 100/100 (Sudah Diaudit: ${postAuditScan.auditedBelow100Count}, Belum Diaudit: ${postAuditScan.unauditedCount}, Tuntas 100/100: ${postAuditScan.perfectCount}).`,
+        summary: auditSummary,
       });
       return;
     }
 
     // Continuous multi-round auto-fix loop ('auto_loop_100' or 'apply_suggestion')
-    const maxRounds = resolvedScanMode === 'apply_suggestion' ? 2 : 4;
+    // Disciplined revision cap: max 2 cycles for single-item suggestion, max 3 cycles for mass loop
+    const maxRounds =
+      resolvedScanMode === 'apply_suggestion' ? 2 : MAX_EDITORIAL_REVISION_CYCLES;
+    const reviewNeededIds = new Set<string>();
     let totalProcessedInRun = 0;
 
     emit({
@@ -1363,8 +1624,8 @@ export async function runMultiAgentOrchestration(params: {
       runId,
       summary:
         resolvedScanMode === 'apply_suggestion'
-          ? `Menerapkan saran pekerjaan prioritas untuk ${targetIdSet.size || initialScan.below100Count} bab menuju skor 100/100.`
-          : `Loop Berkelanjutan Skor < 100: memindai ${initialScan.below100Count} bab yang belum mencapai 100/100 untuk dituntaskan antar-putaran.`,
+          ? `Menerapkan saran pekerjaan prioritas untuk ${targetIdSet.size || initialScan.below100Count} bab (batas revisi otomatis maks ${maxRounds} siklus).`
+          : `Loop Berkelanjutan Skor < 100: memindai ${initialScan.below100Count} bab (batas revisi otomatis terukur maks ${maxRounds} siklus per item).`,
       stepsCount: Math.max(1, initialScan.below100Count),
       plannerKeySlot: 'LOOP_100_ORCHESTRATOR',
     });
@@ -1378,10 +1639,11 @@ export async function runMultiAgentOrchestration(params: {
       });
       emit({ type: 'below100_scan', scan: roundScan });
 
-      const roundTargets =
+      const roundTargets = (
         resolvedScanMode === 'apply_suggestion' && targetIdSet.size > 0
           ? roundScan.suggestions.filter((s) => targetIdSet.has(s.chapterId))
-          : roundScan.suggestions;
+          : roundScan.suggestions
+      ).filter((s) => !reviewNeededIds.has(s.chapterId));
 
       if (roundTargets.length === 0) {
         emit({
@@ -1445,7 +1707,7 @@ export async function runMultiAgentOrchestration(params: {
         });
 
         try {
-          const result = await upgradeChapterTo100(currentPost, suggestion, round);
+          const result = await upgradeChapterTo100(currentPost, suggestion, round, maxRounds);
           workingMap.set(result.post.id, result.post);
           updatedIds.add(result.post.id);
           repairedInRunIds.add(result.post.id);
@@ -1454,6 +1716,9 @@ export async function runMultiAgentOrchestration(params: {
           const afterScore = result.post.last_audit_score ?? 0;
           if (afterScore > beforeScore || afterScore >= 100) {
             roundImprovedCount += 1;
+          }
+          if (result.needsManualReview) {
+            reviewNeededIds.add(result.post.id);
           }
 
           emitWorkforceSnapshot();
@@ -1481,7 +1746,9 @@ export async function runMultiAgentOrchestration(params: {
               chapterId: result.post.id,
               chapterTitle: `${result.post.meta.nomor_bab} · ${result.post.meta.judul_bab}`,
               status: afterScore >= 100 ? 'success' : 'failover',
-              detail: `[Putaran ${round}] Skor ${beforeScore}/100 → ${afterScore}/100 via ${result.divisionsUsed.join(' + ')} & tersimpan ke Firestore.`,
+              detail: result.needsManualReview
+                ? `[Siklus ${round}/${maxRounds}] Perlu Tinjauan Lanjutan di skor ${afterScore}/100: ${result.reviewReason || 'batas revisi otomatis tercapai'}.`
+                : `[Siklus ${round}/${maxRounds}] Skor ${beforeScore}/100 → ${afterScore}/100 via ${result.divisionsUsed.join(' + ')} & tersimpan ke Firestore.`,
               timestampIso: new Date().toISOString(),
             },
           });
@@ -1493,7 +1760,9 @@ export async function runMultiAgentOrchestration(params: {
               title: result.post.meta.judul_bab,
               action: suggestion.recommendedAction,
               attempts: round * 4,
-              lastError: `Skor ${afterScore}/100 masih perlu putaran lanjutan.`,
+              lastError: result.needsManualReview
+                ? `Perlu Tinjauan Lanjutan (skor ${afterScore}/100 setelah batas ${maxRounds} siklus): ${result.reviewReason || ''}`.slice(0, 220)
+                : `Skor ${afterScore}/100 masih perlu putaran lanjutan.`,
               queuedAtIso: new Date().toISOString(),
             });
             emit({ type: 'retry_queue', retryQueue: [...retryQueue] });
@@ -1579,25 +1848,39 @@ export async function runMultiAgentOrchestration(params: {
     const abortedNote = signal?.aborted
       ? ' (dihentikan pengguna, seluruh bab yang selesai sudah tersimpan ke Firestore)'
       : '';
+    const reviewNote =
+      reviewNeededIds.size > 0
+        ? ` · ${reviewNeededIds.size} bab ditandai Perlu Tinjauan Lanjutan (batas ${maxRounds} siklus revisi tercapai)`
+        : '';
+    const finalSummary =
+      finalScan.below100Count === 0
+        ? `Tuntas 100/100! Seluruh ${finalScan.totalChapters} bab kini berstatus sempurna 100/100 (${updatedIds.size} bab diperbarui dalam ${totalProcessedInRun} proses) & tersimpan ke Firestore.${abortedNote}`
+        : `Loop Skor < 100 selesai: ${updatedIds.size} bab diperbarui (${finalScan.perfectCount}/${finalScan.totalChapters} kini 100/100 · tersisa ${finalScan.below100Count} bab < 100${reviewNote}).${abortedNote}`;
+    tracker.finalizeRun(finalSummary, finalScan.below100Count > 0 || reviewNeededIds.size > 0);
     emit({
       type: 'done',
       runId,
       updatedCount: updatedIds.size,
       failedCount: retryQueue.length,
       retryQueue: [...retryQueue],
-      summary:
-        finalScan.below100Count === 0
-          ? `Tuntas 100/100! Seluruh ${finalScan.totalChapters} bab kini berstatus sempurna 100/100 (${updatedIds.size} bab diperbarui dalam ${totalProcessedInRun} proses) & tersimpan ke Firestore.${abortedNote}`
-          : `Loop Skor < 100 selesai: ${updatedIds.size} bab diperbarui (${finalScan.perfectCount}/${finalScan.totalChapters} kini 100/100 · tersisa ${finalScan.below100Count} bab < 100 yang bisa dilanjutkan pada putaran berikutnya).${abortedNote}`,
+      summary: finalSummary,
     });
     return;
   }
 
   const wantsLegacyRemaster =
     legacyPosts.length > 0 &&
-    /\b(modernisasi|remaster|postingan\s+lama|blogger\s+lama|standar\s+buku\s+pro|legacy|update\s+blogger)\b/i.test(
+    /\b(modernisasi|remaster|postingan\s+lama|blogger\s+lama|standar\s+buku\s+pro|legacy|update\s+blogger|postingan\s+baru|edisi\s+baru|arsip\s+lama|olah\s+arsip)\b/i.test(
       command
     );
+
+  const resolvedLegacyOutputMode: LegacyEditionOutputMode =
+    legacyOutputMode ||
+    (/\b(postingan\s+baru|edisi\s+baru|arsip\s+lama|tanpa\s+mengubah|tetap\s+utuh|jangan\s+ubah|buat\s+baru)\b/i.test(
+      command
+    )
+      ? 'new_post_from_archive'
+      : 'update_legacy_post');
 
   // Deterministic Fase F batch route handles bulk 45-chapter & specific Book X / Bab Y commands cleanly without token cap
   const directFaseFPlan = wantsLegacyRemaster
@@ -1612,15 +1895,24 @@ export async function runMultiAgentOrchestration(params: {
   if (wantsLegacyRemaster) {
     const selectedLegacy = legacyPosts.slice(0, 12);
     tasks = selectedLegacy.map((src) => ({
-      chapterId: `blogger-${src.bloggerPostId}`,
+      chapterId:
+        resolvedLegacyOutputMode === 'new_post_from_archive'
+          ? buildNewPostIdFromLegacy(src.title, src.bloggerPostId)
+          : `blogger-${src.bloggerPostId}`,
       agentRole: 'legacy_remaster',
       action: 'remaster_legacy',
       providerPreference: 'auto',
       instruction: command,
       legacySource: src,
     }));
-    planSummary = `Rencana Modernisasi Standar Buku Pro untuk ${tasks.length} postingan lama Blogger (mempertahankan URL, label & tanggal asli).`;
-    plannerSlot = 'LEGACY_REMASTER_ENGINE';
+    planSummary =
+      resolvedLegacyOutputMode === 'new_post_from_archive'
+        ? `Rencana Produksi ${tasks.length} Postingan Edisi Baru dari Arsip Lama Blogger (standar Buku Teks Erlangga TJKT · postingan lama di Blogger tetap utuh tidak diubah/dihapus).`
+        : `Rencana Modernisasi Standar Buku Pro untuk ${tasks.length} postingan lama Blogger (mempertahankan URL, label & tanggal asli).`;
+    plannerSlot =
+      resolvedLegacyOutputMode === 'new_post_from_archive'
+        ? 'NEW_EDITION_FROM_ARCHIVE_ENGINE'
+        : 'LEGACY_REMASTER_ENGINE';
   } else if (directFaseFPlan) {
     tasks = directFaseFPlan.tasks;
     planSummary = directFaseFPlan.summary;
@@ -1634,18 +1926,18 @@ export async function runMultiAgentOrchestration(params: {
         jsonMode: true,
         maxTokens: 3000,
         systemPrompt:
-          'Anda adalah Kepala Agen AI CMS (Master Orchestrator) untuk platform kurikulum SMK TJKT Simonmurd. ' +
-          'Anda memiliki akses penuh ke bab studio SAAT INI maupun 45 bab Kerangka Kurikulum Fase F (Buku 1–5). ' +
+          'Anda adalah Kepala Agen AI CMS (Master Orchestrator) untuk platform kurikulum SMK TJKT & KKA Simonmurd. ' +
+          `Anda memiliki akses penuh ke bab studio SAAT INI maupun ${TJKT_FASE_F_CATALOG.length} bab Katalog Buku Kurikulum (Buku 1–6 Fase F + KKA TKJ, Buku 7 Dasar-Dasar TJKT Fase E Kelas X 7 Bab, serta Buku 8 KKA Fase F Versi Umum SMA/MA/SMK/MAK 6 Bab). ` +
           'Pecah instruksi admin menjadi sub-tugas terstruktur untuk Sub-Agen Spesialis:\n' +
           '- "qa_bank_soal" (action: "audit" | "bank_soal")\n' +
           '- "visual_svg" (action: "fix_svg")\n' +
           '- "materi_seo" (action: "optimize_materi_seo" | "targeted_edit")\n' +
-          '- "fase_f_generator" (action: "generate_fase_f_chapter", gunakan catalogId dari daftar Fase F belum_dibuat jika diminta membuat bab baru Buku 1–5).\n' +
+          '- "fase_f_generator" (action: "generate_fase_f_chapter", gunakan catalogId dari daftar belum_dibuat jika diminta membuat bab baru Buku 1–8 termasuk Buku KKA TKJ, Buku 7 Dasar-Dasar TJKT Fase E, dan Buku 8 KKA Fase F Umum).\n' +
           'Balas HANYA JSON valid: { "summary": string, "tasks": [{ "chapterId": string, "catalogId"?: string, "agentRole": string, "action": string, "providerPreference": "auto"|"gemini"|"openai"|"claude", "instruction": string }] }.',
         userPrompt:
           `Perintah Admin:\n"${command}"\n\n` +
-          `Ringkasan 5 Buku Fase F:\n${JSON.stringify(faseFSnapshot.books)}\n\n` +
-          `Bab Fase F Belum Dibuat (${missingFaseFSummary.length}):\n${JSON.stringify(missingFaseFSummary.slice(0, 45))}\n\n` +
+          `Ringkasan ${TJKT_FASE_F_BOOKS.length} Buku Katalog Kurikulum:\n${JSON.stringify(faseFSnapshot.books)}\n\n` +
+          `Bab Katalog Belum Dibuat (${missingFaseFSummary.length}):\n${JSON.stringify(missingFaseFSummary.slice(0, 75))}\n\n` +
           `Katalog Bab Studio Aktif (${posts.length}):\n${JSON.stringify(catalogSummary)}`,
         onFailover: (trace) => {
           emit({
@@ -1767,7 +2059,10 @@ export async function runMultiAgentOrchestration(params: {
     TJKT_FASE_F_CATALOG.map((item) => [item.id, item])
   );
   const legacyById = new Map<string, FiveGateLegacySource>(
-    legacyPosts.map((src) => [`blogger-${src.bloggerPostId}`, src])
+    legacyPosts.flatMap((src) => [
+      [`blogger-${src.bloggerPostId}`, src] as const,
+      [buildNewPostIdFromLegacy(src.title, src.bloggerPostId), src] as const,
+    ])
   );
   const updatedIds = new Set<string>();
   const retryQueue: OrchestratorRetryItem[] = [];
@@ -1782,8 +2077,27 @@ export async function runMultiAgentOrchestration(params: {
 
     if (task.action === 'remaster_legacy' && task.legacySource) {
       const src = task.legacySource;
-      const postId = `blogger-${src.bloggerPostId}`;
-      const labelTitle = `[Legacy Blogger] ${src.title}`;
+      const isNewFromArchive = resolvedLegacyOutputMode === 'new_post_from_archive';
+      const postId = isNewFromArchive
+        ? buildNewPostIdFromLegacy(src.title, src.bloggerPostId)
+        : `blogger-${src.bloggerPostId}`;
+      const labelTitle = isNewFromArchive
+        ? `[Edisi Baru dari Arsip] ${src.title}`
+        : `[Legacy Blogger] ${src.title}`;
+
+      tracker.recordHandoff({
+        fromRole: 'orchestrator',
+        toRole: 'materi_seo',
+        chapterId: postId,
+        chapterTitle: labelTitle,
+        status: 'selesai',
+        summary: isNewFromArchive
+          ? `Memetakan topik arsip lama "${src.title}" ke standar Buku Teks Erlangga TJKT sebagai POSTINGAN BARU (arsip lama Blogger tetap utuh).`
+          : `Menugaskan modernisasi Standar Buku Pro untuk "${src.title}" (${index + 1}/${totalCount}).`,
+        metrics: { scoreBefore: 0 },
+        providerUsed: 'ORCHESTRATOR',
+        receiverNextTask: `Susun 3–5 sub-bab (1.500–2.500 kata), CLI & tabel dari referensi arsip`,
+      });
 
       emit({
         type: 'log',
@@ -1797,7 +2111,9 @@ export async function runMultiAgentOrchestration(params: {
           chapterId: postId,
           chapterTitle: labelTitle,
           status: 'running',
-          detail: `${labelTitle} ${isRecoveryPass ? '[Putaran Pemulihan] ' : ''}Memulai modernisasi 5 Gerbang Standar Buku Pro (${index + 1}/${totalCount}) tanpa mengubah URL & label asli...`,
+          detail: isNewFromArchive
+            ? `${labelTitle} ${isRecoveryPass ? '[Putaran Pemulihan] ' : ''}Memproduksi EDISI BARU standar Buku Teks Erlangga (${index + 1}/${totalCount}) — postingan lama di Blogger tetap utuh...`
+            : `${labelTitle} ${isRecoveryPass ? '[Putaran Pemulihan] ' : ''}Memulai modernisasi 5 Gerbang Standar Buku Pro (${index + 1}/${totalCount}) tanpa mengubah URL & label asli...`,
           timestampIso: new Date().toISOString(),
         },
       });
@@ -1805,18 +2121,38 @@ export async function runMultiAgentOrchestration(params: {
       try {
         const remasterRes = await runFiveGateErlanggaPipeline({
           id: postId,
-          bookTitle: 'Artikel Pro Simonmurd',
-          nomorBab: 'Artikel Pro',
+          bookTitle: isNewFromArchive ? 'Edisi Baru dari Arsip Simonmurd' : 'Artikel Pro Simonmurd',
+          nomorBab: isNewFromArchive ? 'Edisi Baru' : 'Artikel Pro',
           title: src.title,
           mapel: src.labels[0] || 'TJKT / Kurikulum Merdeka',
           labels: src.labels,
           legacySource: src,
+          outputMode: resolvedLegacyOutputMode,
           includeHeroSvg: true,
           preferredProvider: task.providerPreference,
           allowCrossProviderFailover,
           disabledSlots,
           svgSystemInstruction,
           scopeSvgDefsIds,
+          onHandoff: (hEvt) => {
+            tracker.recordHandoff({
+              fromRole: hEvt.fromRole,
+              toRole: hEvt.toRole,
+              chapterId: hEvt.post.id,
+              chapterTitle: labelTitle,
+              status: hEvt.status,
+              summary: hEvt.summary,
+              errorReason: hEvt.errorReason,
+              metrics: extractPostEditorialMetrics(hEvt.post, {
+                scoreBefore: hEvt.scoreBefore,
+                scoreAfter: hEvt.scoreAfter,
+                revisionCycle: hEvt.revisionCycle,
+                maxRevisionCycles: hEvt.maxRevisionCycles,
+              }),
+              providerUsed: hEvt.providerUsed,
+              receiverNextTask: hEvt.receiverNextTask,
+            });
+          },
           onLog: (evt) => {
             if (evt.status === 'failover' || evt.status === 'success' || evt.stage === 'qa_auditor') {
               emit({
@@ -1862,18 +2198,20 @@ export async function runMultiAgentOrchestration(params: {
             chapterId: remasterRes.post.id,
             chapterTitle: labelTitle,
             status: 'success',
-            detail: `${labelTitle} Selesai dimodernisasi (Skor ${oldScore} → ${remasterRes.fiveGateQc.totalScore}/100 · ${remasterRes.fiveGateQc.editorialStatus === 'LOLOS_TERBIT' ? 'Lolos Terbit' : 'Revisi Redaksi'}). Siap di-Update ke Blogger.`,
+            detail: isNewFromArchive
+              ? `${labelTitle} Selesai diproduksi sebagai DRAF POSTINGAN BARU (Skor arsip ${oldScore} → Edisi Baru ${remasterRes.fiveGateQc.totalScore}/100). Arsip lama tetap utuh; klik Publish untuk menerbitkan sebagai post baru di Blogger.`
+              : `${labelTitle} Selesai dimodernisasi (Skor ${oldScore} → ${remasterRes.fiveGateQc.totalScore}/100 · ${remasterRes.fiveGateQc.editorialStatus === 'LOLOS_TERBIT' ? 'Lolos Terbit' : 'Revisi Redaksi'}). Siap di-Update ke Blogger.`,
             timestampIso: new Date().toISOString(),
           },
         });
         return true;
       } catch (err: unknown) {
-        const errMsg = err instanceof Error ? err.message : 'Gagal memodernisasi postingan lama.';
+        const errMsg = err instanceof Error ? err.message : 'Gagal memproses arsip postingan lama.';
         emitWorkforceSnapshot();
         if (!isRecoveryPass) {
           retryQueue.push({
             chapterId: postId,
-            nomorBab: 'Artikel Pro',
+            nomorBab: isNewFromArchive ? 'Edisi Baru' : 'Artikel Pro',
             title: src.title,
             action: 'remaster_legacy',
             attempts: 4,
@@ -1977,6 +2315,32 @@ export async function runMultiAgentOrchestration(params: {
 
         const qcStatus =
           genRes.fiveGateQc.editorialStatus === 'LOLOS_TERBIT' ? 'Lolos Terbit' : 'Revisi Redaksi';
+        const faseFScore = genRes.fiveGateQc.totalScore;
+        tracker.recordHandoff({
+          fromRole: 'materi_seo',
+          toRole: 'visual_svg',
+          chapterId: genRes.post.id,
+          chapterTitle: `${chapterLabel} ${genRes.post.meta.judul_bab}`,
+          status: 'selesai',
+          summary: `Menyusun ${genRes.fiveGateQc.wordCount} kata (${genRes.post.sub_bab.length} sub-bab) untuk ${chapterLabel}; diserahkan ke Visual & SVG Lab.`,
+          metrics: extractPostEditorialMetrics(genRes.post, { scoreAfter: faseFScore }),
+          providerUsed: `${genRes.primaryEngine.toUpperCase()} (${genRes.primarySlotId})`,
+        });
+        tracker.recordHandoff({
+          fromRole: 'qa_auditor',
+          toRole: faseFScore >= 95 ? 'orchestrator' : 'materi_seo',
+          chapterId: genRes.post.id,
+          chapterTitle: `${chapterLabel} ${genRes.post.meta.judul_bab}`,
+          status: faseFScore >= 95 ? 'selesai' : 'perlu_tinjauan',
+          summary: `${chapterLabel} selesai 5 Gerbang (${qcStatus} · Skor ${faseFScore}/100 · ${genRes.fiveGateQc.wordCount} kata · ${genRes.post.ulangan_akhir.pilihan_ganda.length} PG).`,
+          metrics: extractPostEditorialMetrics(genRes.post, {
+            scoreBefore: 0,
+            scoreAfter: faseFScore,
+            revisionCycle: genRes.fiveGateQc.revisionCyclesUsed || 1,
+            maxRevisionCycles: MAX_EDITORIAL_REVISION_CYCLES,
+          }),
+          providerUsed: `${genRes.primaryEngine.toUpperCase()} (${genRes.primarySlotId})`,
+        });
         emit({
           type: 'log',
           log: {
@@ -2355,6 +2719,30 @@ export async function runMultiAgentOrchestration(params: {
         sourceModel: `${usedProvider}:${usedSlot}`,
       });
 
+      const mappedFromRole: ActiveEditorialRoleId =
+        task.agentRole === 'visual_svg'
+          ? 'visual_svg'
+          : task.agentRole === 'qa_bank_soal'
+          ? task.action === 'audit'
+            ? 'qa_auditor'
+            : 'qa_bank_soal'
+          : 'materi_seo';
+      const scoreBeforeSingle = currentPost.last_audit_score ?? evaluateFiveGateQc(currentPost).totalScore;
+      const scoreAfterSingle = nextPost.last_audit_score ?? evaluateFiveGateQc(nextPost).totalScore;
+      tracker.recordHandoff({
+        fromRole: mappedFromRole,
+        toRole: mappedFromRole === 'qa_auditor' ? 'orchestrator' : 'qa_auditor',
+        chapterId: nextPost.id,
+        chapterTitle: `${nextPost.meta.nomor_bab} · ${nextPost.meta.judul_bab}`,
+        status: 'selesai',
+        summary: resultDetail || `${agentLabel} menuntaskan tugas (${task.action}).`,
+        metrics: extractPostEditorialMetrics(nextPost, {
+          scoreBefore: scoreBeforeSingle,
+          scoreAfter: scoreAfterSingle,
+        }),
+        providerUsed: `${usedProvider.toUpperCase()} (${usedSlot})`,
+      });
+
       emit({
         type: 'log',
         log: {
@@ -2374,6 +2762,25 @@ export async function runMultiAgentOrchestration(params: {
       return true;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Gagal menjalankan sub-tugas.';
+      const mappedErrRole: ActiveEditorialRoleId =
+        task.agentRole === 'visual_svg'
+          ? 'visual_svg'
+          : task.agentRole === 'qa_bank_soal'
+          ? task.action === 'audit'
+            ? 'qa_auditor'
+            : 'qa_bank_soal'
+          : 'materi_seo';
+      tracker.recordHandoff({
+        fromRole: mappedErrRole,
+        toRole: 'orchestrator',
+        chapterId: currentPost.id,
+        chapterTitle: `${currentPost.meta.nomor_bab} · ${currentPost.meta.judul_bab}`,
+        status: 'kendala_fallback',
+        summary: `${agentLabel} mengalami kendala saat menjalankan (${task.action}).`,
+        errorReason: msg.slice(0, 360),
+        metrics: extractPostEditorialMetrics(currentPost),
+        providerUsed: 'EXHAUSTED',
+      });
       emit({
         type: 'log',
         log: {
@@ -2490,13 +2897,16 @@ export async function runMultiAgentOrchestration(params: {
       ? ` ${retryQueue.length} item masuk Antrean Ulang untuk dicoba kembali.`
       : '';
 
+  const doneSummary = `Selesai mengeksekusi ${tasks.length} sub-tugas delegasi (${updatedIds.size} item berhasil disimpan ke studio & Firestore).${queueNote}${abortedNote}`;
+  tracker.finalizeRun(doneSummary, retryQueue.length > 0);
+
   emit({
     type: 'done',
     runId,
     updatedCount: updatedIds.size,
     failedCount: retryQueue.length,
     retryQueue: [...retryQueue],
-    summary: `Selesai mengeksekusi ${tasks.length} sub-tugas delegasi (${updatedIds.size} item berhasil disimpan ke studio & Firestore).${queueNote}${abortedNote}`,
+    summary: doneSummary,
   });
 }
 

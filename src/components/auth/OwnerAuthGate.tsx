@@ -177,7 +177,7 @@ export const OwnerAuthGate: React.FC<OwnerAuthGateProps> = ({
             </div>
 
             <p className="text-sm sm:text-[15px] text-slate-300 leading-relaxed">
-              Ruang kerja redaksi privat untuk mengelola 45 Bab Kurikulum Fase F, Bank Soal HOTS, Studio SVG, Audit QA 5 Gerbang, serta sinkronisasi real-time Firebase Firestore dan Blogger.
+              Ruang kerja redaksi privat untuk mengelola 59 Bab Kurikulum Fase F &amp; KKA - TKJ, Bank Soal HOTS, Studio SVG, Audit QA 5 Gerbang, serta sinkronisasi real-time Firebase Firestore dan Blogger.
             </p>
           </div>
 

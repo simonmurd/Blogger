@@ -16,6 +16,8 @@ import {
 } from 'firebase/firestore';
 import { firestoreDb, handleFirestoreError, OperationType } from './firebaseClient';
 import type {
+  ActiveEditorialRoleId,
+  AdaptivePacingMode,
   AgentChatQuickAction,
   AgentConversationMessage,
   AgentDelegationLog,
@@ -23,6 +25,11 @@ import type {
   AgentQueueJob,
   ApiKeySlotMetadata,
   CmsConnectionSettings,
+  DivisionProgressState,
+  EditorialDiagnosticBlock,
+  EditorialDivisionId,
+  EditorialHandoffMetrics,
+  EditorialHandoffReport,
   ErlanggaCmsPost,
   FirestoreQuestionBankDoc,
 } from '../types/erlanggaCms';
@@ -82,6 +89,24 @@ function buildChapterPayloadFields(post: ErlanggaCmsPost, docId: string, ownerEm
       kd_keterampilan: post.meta?.kd_keterampilan || '',
       labels: Array.isArray(post.meta?.labels) ? post.meta.labels.map(String).slice(0, 20) : [],
       seo_description: post.meta?.seo_description || '',
+      ...(post.meta?.legacy_published_at
+        ? { legacy_published_at: String(post.meta.legacy_published_at).slice(0, 64) }
+        : {}),
+      ...(post.meta?.edition_mode
+        ? { edition_mode: post.meta.edition_mode }
+        : {}),
+      ...(post.meta?.legacy_source_title
+        ? { legacy_source_title: String(post.meta.legacy_source_title).slice(0, 300) }
+        : {}),
+      ...(post.meta?.legacy_source_url
+        ? { legacy_source_url: String(post.meta.legacy_source_url).slice(0, 512) }
+        : {}),
+      ...(post.meta?.legacy_source_published
+        ? { legacy_source_published: String(post.meta.legacy_source_published).slice(0, 64) }
+        : {}),
+      ...(post.meta?.legacy_source_blogger_id
+        ? { legacy_source_blogger_id: String(post.meta.legacy_source_blogger_id).slice(0, 128) }
+        : {}),
     },
     pendahuluan: post.pendahuluan || { teks_pengantar: '', pertanyaan_pemantik: '' },
     sub_bab: Array.isArray(post.sub_bab) ? post.sub_bab.slice(0, 25) : [],
@@ -586,6 +611,19 @@ export function subscribeAgentQueueControl(
       }
       const d = snapshot.data() as Record<string, unknown>;
       const updatedTs = d.updatedAt as { toMillis?: () => number } | undefined;
+      const validPacingModes: AdaptivePacingMode[] = [
+        'normal',
+        'dipercepat',
+        'hati_hati',
+        'jeda_sementara',
+      ];
+      const validDivisions: ActiveEditorialRoleId[] = [
+        'orchestrator',
+        'materi_seo',
+        'visual_svg',
+        'qa_bank_soal',
+        'qa_auditor',
+      ];
       onData({
         id: snapshot.id,
         ownerUid: String(d.ownerUid || uid),
@@ -596,6 +634,29 @@ export function subscribeAgentQueueControl(
         lastBatchSummary: typeof d.lastBatchSummary === 'string' ? d.lastBatchSummary : undefined,
         lastTriggerSource: typeof d.lastTriggerSource === 'string' ? d.lastTriggerSource : undefined,
         totalCompletedCount: Number(d.totalCompletedCount ?? 0),
+        pacingMode:
+          typeof d.pacingMode === 'string' &&
+          validPacingModes.includes(d.pacingMode as AdaptivePacingMode)
+            ? (d.pacingMode as AdaptivePacingMode)
+            : undefined,
+        recommendedBatchSize:
+          typeof d.recommendedBatchSize === 'number' ? d.recommendedBatchSize : undefined,
+        recommendedDelaySeconds:
+          typeof d.recommendedDelaySeconds === 'number' ? d.recommendedDelaySeconds : undefined,
+        nextAllowedRunAt:
+          typeof d.nextAllowedRunAt === 'string' ? d.nextAllowedRunAt : undefined,
+        pacingReason: typeof d.pacingReason === 'string' ? d.pacingReason : undefined,
+        pacingPriorityChapterId:
+          typeof d.pacingPriorityChapterId === 'string' ? d.pacingPriorityChapterId : undefined,
+        pacingPriorityDivision:
+          typeof d.pacingPriorityDivision === 'string' &&
+          validDivisions.includes(d.pacingPriorityDivision as ActiveEditorialRoleId)
+            ? (d.pacingPriorityDivision as ActiveEditorialRoleId)
+            : undefined,
+        pacingProviderUsed:
+          typeof d.pacingProviderUsed === 'string' ? d.pacingProviderUsed : undefined,
+        pacingDecidedAt:
+          typeof d.pacingDecidedAt === 'string' ? d.pacingDecidedAt : undefined,
         updatedAtIso:
           typeof updatedTs?.toMillis === 'function'
             ? new Date(updatedTs.toMillis()).toISOString()
@@ -630,7 +691,29 @@ export function subscribeAgentConversations(
           sessionId: String(d.sessionId || 'default'),
           role: d.role === 'user' ? 'user' : 'assistant',
           intent: (d.intent as AgentConversationMessage['intent']) || 'chat_analysis',
+          targetRole: typeof d.targetRole === 'string' ? (d.targetRole as EditorialDivisionId) : undefined,
+          speakerRole: typeof d.speakerRole === 'string' ? (d.speakerRole as EditorialDivisionId) : undefined,
           content: String(d.content || ''),
+          editorialReplies: Array.isArray(d.editorialReplies)
+            ? (d.editorialReplies as Array<{ role?: unknown; message?: unknown }>)
+                .filter(
+                  (item) =>
+                    item &&
+                    typeof item === 'object' &&
+                    typeof item.role === 'string' &&
+                    typeof item.message === 'string' &&
+                    item.message.trim().length > 0
+                )
+                .slice(0, 6)
+                .map((item) => ({
+                  role: item.role as import('../types/erlanggaCms').ActiveEditorialRoleId,
+                  message: String(item.message),
+                }))
+            : undefined,
+          diagnostic:
+            d.diagnostic && typeof d.diagnostic === 'object'
+              ? (d.diagnostic as EditorialDiagnosticBlock)
+              : undefined,
           quickActions: Array.isArray(d.quickActions)
             ? (d.quickActions as AgentChatQuickAction[]).slice(0, 6)
             : undefined,
@@ -722,6 +805,19 @@ export async function saveAgentQueueControlToFirestore(
   const ref = doc(firestoreDb, 'agent_queue_controls', docId);
   try {
     const existing = await getDoc(ref);
+    const validPacingModes: AdaptivePacingMode[] = [
+      'normal',
+      'dipercepat',
+      'hati_hati',
+      'jeda_sementara',
+    ];
+    const validDivisions: ActiveEditorialRoleId[] = [
+      'orchestrator',
+      'materi_seo',
+      'visual_svg',
+      'qa_bank_soal',
+      'qa_auditor',
+    ];
     const mutableFields = stripUndefinedDeep({
       isPaused: Boolean(control.isPaused),
       staleThresholdMinutes: Math.max(
@@ -740,6 +836,46 @@ export async function saveAgentQueueControlToFirestore(
         0,
         Math.min(100000, Math.trunc(Number(control.totalCompletedCount ?? 0)))
       ),
+      ...(control.pacingMode && validPacingModes.includes(control.pacingMode)
+        ? { pacingMode: control.pacingMode }
+        : {}),
+      ...(typeof control.recommendedBatchSize === 'number' &&
+      Number.isFinite(control.recommendedBatchSize)
+        ? {
+            recommendedBatchSize: Math.max(
+              0,
+              Math.min(3, Math.trunc(control.recommendedBatchSize))
+            ),
+          }
+        : {}),
+      ...(typeof control.recommendedDelaySeconds === 'number' &&
+      Number.isFinite(control.recommendedDelaySeconds)
+        ? {
+            recommendedDelaySeconds: Math.max(
+              60,
+              Math.min(3600, Math.trunc(control.recommendedDelaySeconds))
+            ),
+          }
+        : {}),
+      ...(control.nextAllowedRunAt
+        ? { nextAllowedRunAt: String(control.nextAllowedRunAt).slice(0, 64) }
+        : {}),
+      ...(control.pacingReason
+        ? { pacingReason: String(control.pacingReason).slice(0, 600) }
+        : {}),
+      ...(control.pacingPriorityChapterId
+        ? { pacingPriorityChapterId: String(control.pacingPriorityChapterId).slice(0, 128) }
+        : {}),
+      ...(control.pacingPriorityDivision &&
+      validDivisions.includes(control.pacingPriorityDivision)
+        ? { pacingPriorityDivision: control.pacingPriorityDivision }
+        : {}),
+      ...(control.pacingProviderUsed
+        ? { pacingProviderUsed: String(control.pacingProviderUsed).slice(0, 120) }
+        : {}),
+      ...(control.pacingDecidedAt
+        ? { pacingDecidedAt: String(control.pacingDecidedAt).slice(0, 64) }
+        : {}),
     });
 
     if (existing.exists()) {
@@ -775,7 +911,32 @@ export async function appendAgentConversationToFirestore(
         sessionId: String(message.sessionId || 'default').slice(0, 128),
         role: message.role === 'user' ? 'user' : 'assistant',
         intent: message.intent || 'chat_analysis',
+        ...(message.targetRole ? { targetRole: message.targetRole } : {}),
+        ...(message.speakerRole ? { speakerRole: message.speakerRole } : {}),
         content: String(message.content || '').slice(0, 8000),
+        ...(Array.isArray(message.editorialReplies) && message.editorialReplies.length > 0
+          ? {
+              editorialReplies: message.editorialReplies
+                .filter((item) => item && typeof item.role === 'string' && typeof item.message === 'string' && item.message.trim())
+                .slice(0, 6)
+                .map((item) => ({
+                  role: item.role,
+                  message: String(item.message).trim().slice(0, 900),
+                })),
+            }
+          : {}),
+        ...(message.diagnostic
+          ? {
+              diagnostic: {
+                facts: Array.isArray(message.diagnostic.facts)
+                  ? message.diagnostic.facts.map((f) => String(f).slice(0, 320)).slice(0, 8)
+                  : [],
+                relatedDivision: String(message.diagnostic.relatedDivision || '').slice(0, 200),
+                likelyCause: String(message.diagnostic.likelyCause || '').slice(0, 600),
+                nextStep: String(message.diagnostic.nextStep || '').slice(0, 600),
+              },
+            }
+          : {}),
         ...(Array.isArray(message.quickActions) && message.quickActions.length > 0
           ? { quickActions: message.quickActions.slice(0, 6) }
           : {}),
@@ -811,4 +972,226 @@ export async function clearAgentConversationsFromFirestore(
     handleFirestoreError(err, OperationType.DELETE, `agent_conversations (uid:${uid})`);
   }
 }
+
+export function getDivisionProgressDocId(uid: string): string {
+  return sanitizeFirestoreId(`division-progress-${uid}`, 'division-progress');
+}
+
+export function createDefaultDivisionProgressStates(): DivisionProgressState[] {
+  return [
+    {
+      roleId: 'orchestrator',
+      title: 'Kepala Agen AI CMS',
+      status: 'siaga',
+      progressPercent: 0,
+      completedCount: 0,
+      revisionCount: 0,
+      lastSummary: 'Siap mengoordinasikan 4 divisi redaksi & antrean latar belakang.',
+    },
+    {
+      roleId: 'materi_seo',
+      title: 'Divisi Editor Materi & SEO',
+      status: 'siaga',
+      progressPercent: 0,
+      completedCount: 0,
+      revisionCount: 0,
+      lastSummary: 'Menunggu penugasan struktur 3–5 sub-bab, 1.500–2.500 kata & CLI.',
+    },
+    {
+      roleId: 'visual_svg',
+      title: 'Divisi Visual & SVG Lab',
+      status: 'siaga',
+      progressPercent: 0,
+      completedCount: 0,
+      revisionCount: 0,
+      lastSummary: 'Menunggu penugasan diagram <svg> topologi responsif & audit media.',
+    },
+    {
+      roleId: 'qa_bank_soal',
+      title: 'Divisi Bank Soal',
+      status: 'siaga',
+      progressPercent: 0,
+      completedCount: 0,
+      revisionCount: 0,
+      lastSummary: 'Menunggu penugasan 15 PG HOTS, 5 Esai & 2 Tugas Praktik.',
+    },
+    {
+      roleId: 'qa_auditor',
+      title: 'AI QA Auditor',
+      status: 'siaga',
+      progressPercent: 0,
+      completedCount: 0,
+      revisionCount: 0,
+      lastSummary: 'Siap menjalankan Audit 5 Gerbang Erlangga & batas revisi terukur.',
+    },
+  ];
+}
+
+export function subscribeEditorialHandoffs(
+  uid: string,
+  onData: (handoffs: EditorialHandoffReport[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(firestoreDb, 'editorial_handoffs'),
+    where('ownerUid', '==', uid),
+    limit(80)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: Array<EditorialHandoffReport & { _sortMs: number }> = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const createdTs = d.createdAt as { toMillis?: () => number } | undefined;
+        const sortMs =
+          typeof createdTs?.toMillis === 'function' ? createdTs.toMillis() : Date.now();
+        items.push({
+          id: docSnap.id,
+          ownerUid: String(d.ownerUid || uid),
+          runId: String(d.runId || ''),
+          fromRole: (d.fromRole as EditorialHandoffReport['fromRole']) || 'orchestrator',
+          toRole: (d.toRole as EditorialHandoffReport['toRole']) || 'materi_seo',
+          chapterId: typeof d.chapterId === 'string' ? d.chapterId : undefined,
+          chapterTitle: String(d.chapterTitle || 'Bab Kurikulum'),
+          status: (d.status as EditorialHandoffReport['status']) || 'selesai',
+          summary: String(d.summary || ''),
+          errorReason: typeof d.errorReason === 'string' ? d.errorReason : undefined,
+          metrics:
+            d.metrics && typeof d.metrics === 'object'
+              ? (d.metrics as EditorialHandoffMetrics)
+              : {},
+          providerUsed: typeof d.providerUsed === 'string' ? d.providerUsed : undefined,
+          createdAtIso:
+            typeof createdTs?.toMillis === 'function'
+              ? new Date(createdTs.toMillis()).toISOString()
+              : undefined,
+          _sortMs: sortMs,
+        });
+      });
+      items.sort((a, b) => b._sortMs - a._sortMs);
+      onData(items.map(({ _sortMs: _ignored, ...rest }) => rest));
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, 'editorial_handoffs')
+  );
+}
+
+export async function appendEditorialHandoffToFirestore(
+  uid: string,
+  handoff: Omit<EditorialHandoffReport, 'ownerUid'>
+): Promise<string> {
+  const handoffId = sanitizeFirestoreId(handoff.id || `hoff-${Date.now()}`, 'hoff');
+  try {
+    await setDoc(
+      doc(firestoreDb, 'editorial_handoffs', handoffId),
+      stripUndefinedDeep({
+        id: handoffId,
+        ownerUid: uid,
+        runId: String(handoff.runId || `run-${Date.now()}`).slice(0, 128),
+        fromRole: handoff.fromRole || 'orchestrator',
+        toRole: handoff.toRole || 'materi_seo',
+        ...(handoff.chapterId ? { chapterId: sanitizeFirestoreId(handoff.chapterId, 'bab') } : {}),
+        chapterTitle: String(handoff.chapterTitle || 'Bab Kurikulum').slice(0, 300),
+        status: handoff.status || 'selesai',
+        summary: String(handoff.summary || 'Estafet tugas selesai.').slice(0, 1200),
+        ...(handoff.errorReason
+          ? { errorReason: String(handoff.errorReason).slice(0, 600) }
+          : {}),
+        metrics: handoff.metrics || {},
+        ...(handoff.providerUsed
+          ? { providerUsed: String(handoff.providerUsed).slice(0, 120) }
+          : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    return handoffId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `editorial_handoffs/${handoffId}`);
+  }
+}
+
+export async function clearEditorialHandoffsFromFirestore(
+  uid: string,
+  handoffIds: string[]
+): Promise<void> {
+  if (handoffIds.length === 0) return;
+  try {
+    const batch = writeBatch(firestoreDb);
+    for (const rawId of handoffIds.slice(0, 80)) {
+      const safeId = sanitizeFirestoreId(rawId, 'hoff');
+      batch.delete(doc(firestoreDb, 'editorial_handoffs', safeId));
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `editorial_handoffs (uid:${uid})`);
+  }
+}
+
+export function subscribeDivisionProgress(
+  uid: string,
+  onData: (divisions: DivisionProgressState[] | null) => void
+): Unsubscribe {
+  const docId = getDivisionProgressDocId(uid);
+  return onSnapshot(
+    doc(firestoreDb, 'division_progress', docId),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onData(null);
+        return;
+      }
+      const d = snapshot.data() as Record<string, unknown>;
+      const list = Array.isArray(d.divisions)
+        ? (d.divisions as DivisionProgressState[]).slice(0, 8)
+        : [];
+      onData(list.length > 0 ? list : null);
+    },
+    (err) => handleFirestoreError(err, OperationType.GET, `division_progress/${docId}`)
+  );
+}
+
+export async function saveDivisionProgressToFirestore(
+  uid: string,
+  divisions: DivisionProgressState[]
+): Promise<void> {
+  const docId = getDivisionProgressDocId(uid);
+  const ref = doc(firestoreDb, 'division_progress', docId);
+  const safeDivisions = divisions.slice(0, 8).map((d) =>
+    stripUndefinedDeep({
+      roleId: d.roleId,
+      title: String(d.title || '').slice(0, 120),
+      status: d.status || 'siaga',
+      ...(d.activeChapterTitle
+        ? { activeChapterTitle: String(d.activeChapterTitle).slice(0, 220) }
+        : {}),
+      ...(d.activeTask ? { activeTask: String(d.activeTask).slice(0, 220) } : {}),
+      progressPercent: Math.max(0, Math.min(100, Math.round(Number(d.progressPercent || 0)))),
+      completedCount: Math.max(0, Math.trunc(Number(d.completedCount || 0))),
+      revisionCount: Math.max(0, Math.trunc(Number(d.revisionCount || 0))),
+      lastSummary: String(d.lastSummary || '').slice(0, 400),
+      ...(d.lastUpdatedIso ? { lastUpdatedIso: String(d.lastUpdatedIso).slice(0, 64) } : {}),
+      ...(d.activeSlotLabel ? { activeSlotLabel: String(d.activeSlotLabel).slice(0, 100) } : {}),
+    })
+  );
+
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        divisions: safeDivisions,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: docId,
+        ownerUid: uid,
+        divisions: safeDivisions,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `division_progress/${docId}`);
+  }
+}
+
 

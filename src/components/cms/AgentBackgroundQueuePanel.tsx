@@ -1,6 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import type { AgentQueueControlState, AgentQueueJob } from '../../types/erlanggaCms';
+import type {
+  ActiveEditorialRoleId,
+  AdaptivePacingMode,
+  AgentQueueControlState,
+  AgentQueueJob,
+} from '../../types/erlanggaCms';
 import {
+  Activity,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronUp,
@@ -27,6 +34,9 @@ interface AgentBackgroundQueuePanelProps {
   onResumeQueue: () => Promise<void>;
   onProcessOneBatch: () => Promise<void>;
   onEnqueueBelow100: () => Promise<void>;
+  onEnqueueKkaFaseF?: () => Promise<void>;
+  onEnqueueDasarTjktFaseE?: () => Promise<void>;
+  onEnqueueKkaUmumFaseF?: () => Promise<void>;
   onRefreshAndRecover: () => Promise<void>;
   onRemoveJob: (jobId: string) => Promise<void>;
   onClearDoneJobs: () => Promise<void>;
@@ -49,8 +59,44 @@ const TASK_TYPE_LABEL: Record<AgentQueueJob['taskType'], string> = {
   fix_svg: 'Perbaiki SVG',
   optimize_materi_seo: 'Perdalam Materi',
   bank_soal: 'Lengkapi 15 Soal',
-  generate_fase_f: 'Susun Bab Fase F',
+  generate_fase_f: 'Produksi Bab Buku',
+  generate_kka: 'Produksi Buku KKA',
+  new_post_from_archive: 'Edisi Baru Arsip',
   custom_command: 'Tugas Kustom',
+};
+
+const PACING_MODE_META: Record<
+  AdaptivePacingMode,
+  { label: string; textCls: string; borderCls: string }
+> = {
+  dipercepat: {
+    label: 'Dipercepat (Pool Sehat)',
+    textCls: 'text-emerald-400',
+    borderCls: 'border-emerald-900/70',
+  },
+  normal: {
+    label: 'Normal (Stabil)',
+    textCls: 'text-cyan-300',
+    borderCls: 'border-cyan-900/70',
+  },
+  hati_hati: {
+    label: 'Hati-Hati (Jeda Aman)',
+    textCls: 'text-amber-300',
+    borderCls: 'border-amber-900/70',
+  },
+  jeda_sementara: {
+    label: 'Jeda Sementara (Pulihkan Kuota)',
+    textCls: 'text-rose-400',
+    borderCls: 'border-rose-900/70',
+  },
+};
+
+const DIVISION_SHORT_LABEL: Record<ActiveEditorialRoleId, string> = {
+  orchestrator: 'Kepala Agen',
+  materi_seo: 'Editor Materi & SEO',
+  visual_svg: 'Visual & SVG Lab',
+  qa_bank_soal: 'Bank Soal',
+  qa_auditor: 'AI QA Auditor',
 };
 
 export const AgentBackgroundQueuePanel: React.FC<AgentBackgroundQueuePanelProps> = ({
@@ -64,6 +110,9 @@ export const AgentBackgroundQueuePanel: React.FC<AgentBackgroundQueuePanelProps>
   onResumeQueue,
   onProcessOneBatch,
   onEnqueueBelow100,
+  onEnqueueKkaFaseF,
+  onEnqueueDasarTjktFaseE,
+  onEnqueueKkaUmumFaseF,
   onRefreshAndRecover,
   onRemoveJob,
   onClearDoneJobs,
@@ -86,11 +135,22 @@ export const AgentBackgroundQueuePanel: React.FC<AgentBackgroundQueuePanelProps>
       : 'https://APP_URL_ANDA';
   const batchEndpoint = `${appOrigin}/api/agent/queue/process-batch`;
 
-  const appsScriptSnippet = `// Pasang di script.google.com -> Triggers -> Time-driven (setiap 5 atau 10 menit)
+  const appsScriptSnippet = `// Pasang di script.google.com -> Triggers -> Time-driven (setiap 5 menit)
+// Mendukung Ritme Kerja Adaptif Gemini API (menghormati jeda hati_hati / jeda_sementara)
 function picuAntreanKepalaAgen() {
+  const props = PropertiesService.getScriptProperties();
   const endpoint = '${batchEndpoint}';
-  const secret = PropertiesService.getScriptProperties().getProperty('AGENT_QUEUE_SECRET');
+  const secret = props.getProperty('AGENT_QUEUE_SECRET');
   if (!secret) throw new Error('Simpan AGENT_QUEUE_SECRET di Project Settings > Script Properties');
+
+  const nextAllowedIso = props.getProperty('NEXT_ALLOWED_RUN_AT');
+  if (nextAllowedIso) {
+    const nextMs = Date.parse(nextAllowedIso);
+    if (!isNaN(nextMs) && Date.now() < nextMs) {
+      Logger.log('Menunggu ritme adaptif Gemini hingga: ' + nextAllowedIso);
+      return;
+    }
+  }
 
   const response = UrlFetchApp.fetch(endpoint, {
     method: 'post',
@@ -100,29 +160,52 @@ function picuAntreanKepalaAgen() {
       Authorization: 'Bearer ' + secret,
       'x-trigger-source': 'google_apps_script_cron'
     },
-    payload: JSON.stringify({ batchSize: 1 })
+    payload: JSON.stringify({})
   });
 
-  Logger.log('HTTP ' + response.getResponseCode() + ': ' + response.getContentText());
+  const code = response.getResponseCode();
+  const text = response.getContentText();
+  Logger.log('HTTP ' + code + ': ' + text);
+
+  try {
+    const data = JSON.parse(text);
+    if (data && data.control && data.control.nextAllowedRunAt) {
+      props.setProperty('NEXT_ALLOWED_RUN_AT', String(data.control.nextAllowedRunAt));
+    }
+  } catch (e) {
+    Logger.log('Skip parse JSON: ' + e);
+  }
 }`;
 
-  const githubActionsSnippet = `name: Simonmurd Agent Background Queue
+  const githubActionsSnippet = `name: Simonmurd Agent Background Queue (Adaptive Gemini Pacing)
 on:
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
 
+concurrency:
+  group: simonmurd-agent-background-queue
+  cancel-in-progress: false
+
 jobs:
   process-batch:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger 1 Batch Antrean Kepala Agen
+      - name: Trigger Batch Antrean dengan Ritme Adaptif Gemini
         run: |
-          curl -fsS -X POST "${batchEndpoint}" \\
+          RESP=$(curl -fsS -X POST "${batchEndpoint}" \\
             -H "Authorization: Bearer \${{ secrets.AGENT_QUEUE_SECRET }}" \\
             -H "Content-Type: application/json" \\
             -H "x-trigger-source: github_actions_cron" \\
-            -d '{"batchSize":1}'`;
+            -d '{}')
+          echo "$RESP"
+          echo "$RESP" | node -e "
+            const fs = require('fs');
+            const d = JSON.parse(fs.readFileSync(0, 'utf8'));
+            const mode = d.adaptivePacing?.mode || d.control?.pacingMode || 'normal';
+            console.log('Executed:', d.executed, '| Mode:', mode, '| Sisa:', d.remainingQueuedCount, '| NextDelaySec:', d.nextRecommendedDelaySeconds);
+            console.log('Summary:', d.summary || d.skippedReason || '-');
+          "`;
 
   const handleCopy = async (kind: 'apps_script' | 'github_actions', text: string) => {
     try {
@@ -188,6 +271,65 @@ jobs:
         </div>
       </div>
 
+      {/* Adaptive Gemini API Pacing Status */}
+      {(() => {
+        const mode: AdaptivePacingMode = control.pacingMode || 'normal';
+        const pacingMeta = PACING_MODE_META[mode] || PACING_MODE_META.normal;
+        const delayMinutes = Math.max(
+          1,
+          Math.round((control.recommendedDelaySeconds ?? 360) / 60)
+        );
+        const batchNum = control.recommendedBatchSize ?? control.batchSize ?? 1;
+        const divLabel = control.pacingPriorityDivision
+          ? DIVISION_SHORT_LABEL[control.pacingPriorityDivision] || control.pacingPriorityDivision
+          : 'Kepala Agen';
+
+        return (
+          <div
+            className={`rounded-lg border ${pacingMeta.borderCls} bg-slate-950/75 px-3.5 py-3 space-y-1.5`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                <Activity className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span className="font-bold text-slate-200">Ritme Kerja Adaptif (Gemini API):</span>
+                <span className={`font-bold ${pacingMeta.textCls}`}>{pacingMeta.label}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400 tabular-nums">
+                <span>
+                  Batch: <strong className="text-slate-200">{batchNum} tugas</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Jeda: <strong className="text-slate-200">{delayMinutes} mnt</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Prioritas: <strong className="text-slate-200">{divLabel}</strong>
+                </span>
+                {control.nextAllowedRunAt && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      Berikutnya:{' '}
+                      <strong className="text-cyan-300">
+                        {new Date(control.nextAllowedRunAt).toLocaleTimeString('id-ID')}
+                      </strong>
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              {control.pacingReason ||
+                'Gemini API otomatis mengevaluasi kedalaman antrean, skor bab < 100/100, tingkat error, dan kesehatan Smart Key Pool pada setiap putaran latar belakang agar kuota tetap aman.'}
+              {control.pacingProviderUsed && (
+                <span className="text-slate-500"> · Mesin: {control.pacingProviderUsed}</span>
+              )}
+            </p>
+          </div>
+        );
+      })()}
+
       {/* Action Controls */}
       <div className="flex flex-wrap items-center gap-2">
         {control.isPaused ? (
@@ -240,6 +382,42 @@ jobs:
           >
             <Plus className="w-3.5 h-3.5" />
             Antrekan Semua Skor &lt; 100 ({below100Count})
+          </button>
+        )}
+
+        {onEnqueueKkaUmumFaseF && (
+          <button
+            type="button"
+            disabled={isSyncingQueue || isProcessingBatch}
+            onClick={() => void onEnqueueKkaUmumFaseF()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg border border-violet-700/80 bg-violet-950/40 hover:bg-violet-900/50 disabled:opacity-50 text-xs font-semibold text-violet-200 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            Antrekan Buku KKA Umum (6 Bab)
+          </button>
+        )}
+
+        {onEnqueueDasarTjktFaseE && (
+          <button
+            type="button"
+            disabled={isSyncingQueue || isProcessingBatch}
+            onClick={() => void onEnqueueDasarTjktFaseE()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg border border-emerald-700/80 bg-emerald-950/40 hover:bg-emerald-900/50 disabled:opacity-50 text-xs font-semibold text-emerald-200 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            Antrekan Buku Dasar TJKT Fase E (7 Bab)
+          </button>
+        )}
+
+        {onEnqueueKkaFaseF && (
+          <button
+            type="button"
+            disabled={isSyncingQueue || isProcessingBatch}
+            onClick={() => void onEnqueueKkaFaseF()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg border border-amber-800/80 bg-amber-950/40 hover:bg-amber-900/50 disabled:opacity-50 text-xs font-semibold text-amber-200 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            Antrekan Buku KKA (14 Bab)
           </button>
         )}
 

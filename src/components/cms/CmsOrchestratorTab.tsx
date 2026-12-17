@@ -8,6 +8,9 @@ import type {
   ApiKeySlotMetadata,
   Below100ScanSummary,
   CmsConnectionSettings,
+  DivisionProgressState,
+  EditorialDivisionId,
+  EditorialHandoffReport,
   ErlanggaCmsPost,
   FirebaseSyncStatus,
   OrchestratorRetryItem,
@@ -24,6 +27,8 @@ import {
   type PresetCommandOption,
 } from './AgentConversationPanel';
 import { AgentBackgroundQueuePanel } from './AgentBackgroundQueuePanel';
+import { DivisionProgressPanel } from './DivisionProgressPanel';
+import { EditorialHandoffFeedPanel } from './EditorialHandoffFeedPanel';
 import {
   Bot,
   Play,
@@ -57,21 +62,27 @@ interface CmsOrchestratorTabProps {
   sessionRepairedIds?: string[];
   sessionAuditedIds?: string[];
   retryQueue?: OrchestratorRetryItem[];
-  // Conversational Assistant & Background Queue props
+  // Conversational Assistant, Multi-Agent Newsroom & Background Queue props
   conversationMessages: AgentConversationMessage[];
+  editorialHandoffs: EditorialHandoffReport[];
+  divisionProgress: DivisionProgressState[];
   isChatting: boolean;
   queueJobs: AgentQueueJob[];
   queueControl: AgentQueueControlState;
   cronSecretConfigured: boolean;
   isProcessingBatch: boolean;
   isSyncingQueue: boolean;
-  onSendChat: (text: string) => Promise<void>;
+  onSendChat: (text: string, targetRole?: EditorialDivisionId) => Promise<void>;
   onQuickAction: (action: AgentChatQuickAction) => Promise<void>;
   onClearConversation: () => Promise<void>;
+  onClearHandoffs: () => Promise<void>;
   onPauseQueue: () => Promise<void>;
   onResumeQueue: () => Promise<void>;
   onProcessOneBatch: () => Promise<void>;
   onEnqueueBelow100: () => Promise<void>;
+  onEnqueueKkaFaseF?: () => Promise<void>;
+  onEnqueueDasarTjktFaseE?: () => Promise<void>;
+  onEnqueueKkaUmumFaseF?: () => Promise<void>;
   onEnqueueChapter: (chapterId: string, instruction: string) => Promise<void>;
   onRefreshAndRecoverQueue: () => Promise<void>;
   onRemoveQueueJob: (jobId: string) => Promise<void>;
@@ -81,6 +92,7 @@ interface CmsOrchestratorTabProps {
     options?: {
       autoPilot?: boolean;
       includeLegacyBatch?: boolean;
+      legacyOutputMode?: 'new_post_from_archive' | 'update_legacy_post';
       targetChapterIds?: string[];
       scanMode?: 'auto_loop_100' | 'audit_below_100' | 'apply_suggestion';
     }
@@ -101,6 +113,12 @@ const AUDIT_BELOW_100_PROMPT =
   'Audit & Saran Skor < 100: pindai seluruh bab dan postingan tersimpan, kelompokkan item berskor di bawah 100/100 atau yang belum diaudit, lalu tampilkan Kartu Saran Pekerjaan Prioritas beserta divisi spesialis terbaiknya.';
 
 const PRESET_OPTIONS: PresetCommandOption[] = [
+  {
+    label: 'Diagnosa: Kenapa Bab Belum 100?',
+    prompt:
+      'Diagnosa masalah terukur untuk bab berskor < 100/100, kendala estafet antar-divisi, atau kegagalan terbaru di database saat ini.',
+    kind: 'question',
+  },
   {
     label: 'Tanya: Analisis Skor < 100 & Prioritas',
     prompt:
@@ -126,9 +144,27 @@ const PRESET_OPTIONS: PresetCommandOption[] = [
     scanMode: 'audit_below_100',
   },
   {
+    label: 'Produksi Buku KKA Fase F Umum (6 Bab)',
+    prompt:
+      'Kerjakan seluruh 6 bab yang belum dibuat di Buku 8 (Buku KKA Fase F - Versi Umum SMA/MA/SMK/MAK: Berpikir Komputasional & Prediksi, Literasi Digital & Kolaborasi Manusia-KA, Algoritma OOP/Engineering/IoT, Analisis Data/Encoding/Basis Data/Big Data, Pemrograman KA/ML/NLP/LLM, serta Literasi & Etika KA) secara bertahap dengan Smart Key Pool dan Auto-Retry 4x melewati 5-Gate Pipeline (3–5 sub-bab, tabel, blok kode Python/SQL/IoT/AI <pre><code>, diagram SVG ber-viewBox, 15 soal PG HOTS + pembahasan, serta audit QA), lalu simpan otomatis ke Firebase Firestore.',
+    kind: 'command',
+  },
+  {
+    label: 'Produksi Buku Dasar-Dasar TJKT Fase E (7 Bab)',
+    prompt:
+      'Kerjakan seluruh 7 bab yang belum dibuat di Buku 7 (Buku Dasar-Dasar TJKT Fase E - Kelas X Kurikulum Merdeka: Proses Bisnis & Perencanaan, Perkembangan Teknologi, Perangkat Keras & Data Center, Pengalamatan TCP/IP & Keamanan, Alat Ukur, K3LH & 5R, serta Profesi & Kewirausahaan) secara bertahap dengan Smart Key Pool dan Auto-Retry 4x melewati 5-Gate Pipeline (3–5 sub-bab, tabel, blok CLI/SOP <pre><code>, diagram SVG ber-viewBox, 15 soal PG HOTS + pembahasan, serta audit QA), lalu simpan otomatis ke Firebase Firestore.',
+    kind: 'command',
+  },
+  {
+    label: 'Produksi Buku KKA Fase F - TKJ (14 Bab)',
+    prompt:
+      'Kerjakan seluruh 14 bab yang belum dibuat di Buku 6 (Buku KKA Fase F - TKJ: Koding dan Kecerdasan Artifisial) secara bertahap dengan Smart Key Pool dan Auto-Retry 4x melewati 5-Gate Pipeline (3–5 sub-bab, blok kode Python/SQL/CLI <pre><code>, diagram SVG ber-viewBox, 15 soal PG HOTS + pembahasan, serta audit QA), lalu simpan otomatis ke Firebase Firestore dan perbarui Kartu Saran Pekerjaan Prioritas.',
+    kind: 'command',
+  },
+  {
     label: 'Mode Pabrik Konten (Auto-Pilot Fase F)',
     prompt:
-      'Mode Pabrik Konten (Auto-Pilot): kerjakan semua bab yang belum dibuat di Kerangka Kurikulum Fase F (Buku 1 sampai Buku 5) melewati QC 5 Gerbang (wajib skor >= 95/100) lalu simpan ke Firebase Firestore.',
+      'Mode Pabrik Konten (Auto-Pilot): kerjakan semua bab yang belum dibuat di Kerangka Kurikulum Fase F (Buku 1 sampai Buku 6, termasuk Buku KKA Fase F - TKJ 14 Bab) melewati QC 5 Gerbang (wajib skor >= 95/100) lalu simpan ke Firebase Firestore.',
     kind: 'command',
   },
   {
@@ -138,9 +174,9 @@ const PRESET_OPTIONS: PresetCommandOption[] = [
     kind: 'command',
   },
   {
-    label: 'Modernisasi Postingan Lama Blogger',
+    label: 'Arsip Blogger -> Postingan Baru',
     prompt:
-      'Modernisasi semua postingan lama Blogger yang sudah dipindai menjadi Standar Buku Pro 5 Gerbang tanpa mengubah URL asli, label lama, maupun tanggal terbit.',
+      'Tarik arsip postingan lama Blogger yang sudah dipindai lalu produksi menjadi POSTINGAN BARU standar Buku Pro 5 Gerbang (3–5 sub-bab, SVG kontekstual, 15 soal HOTS) tanpa mengubah atau menghapus postingan lama di Blogger.',
     kind: 'command',
     includeLegacy: true,
   },
@@ -172,6 +208,8 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
   sessionAuditedIds = [],
   retryQueue = [],
   conversationMessages,
+  editorialHandoffs,
+  divisionProgress,
   isChatting,
   queueJobs,
   queueControl,
@@ -181,10 +219,14 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
   onSendChat,
   onQuickAction,
   onClearConversation,
+  onClearHandoffs,
   onPauseQueue,
   onResumeQueue,
   onProcessOneBatch,
   onEnqueueBelow100,
+  onEnqueueKkaFaseF,
+  onEnqueueDasarTjktFaseE,
+  onEnqueueKkaUmumFaseF,
   onEnqueueChapter,
   onRefreshAndRecoverQueue,
   onRemoveQueueJob,
@@ -199,6 +241,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
   onOpenKeySettings,
 }) => {
   const [commandInput, setCommandInput] = useState('');
+  const [selectedTargetRole, setSelectedTargetRole] = useState<EditorialDivisionId>('all_redaksi');
   const [below100Filter, setBelow100Filter] = useState<
     'all' | 'audited_or_repaired' | 'unaudited' | 'ready_95'
   >('all');
@@ -306,16 +349,34 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
     [posts, updatedChapterIds]
   );
 
-  const handleSendChatInternal = async (text: string) => {
+  const handleSendChatInternal = async (
+    text: string,
+    targetRoleOverride?: EditorialDivisionId
+  ) => {
     const trimmed = text.trim();
     if (trimmed.length < 2) return;
     setRunError(null);
     setCommandInput('');
     try {
-      await onSendChat(trimmed);
+      await onSendChat(trimmed, targetRoleOverride || selectedTargetRole);
     } catch (err: unknown) {
-      setRunError(err instanceof Error ? err.message : 'Gagal menghubungi Kepala Agen AI CMS.');
+      setRunError(err instanceof Error ? err.message : 'Gagal menghubungi Ruang Redaksi AI CMS.');
     }
+  };
+
+  const handleFocusDivisionChat = (roleId: EditorialDivisionId) => {
+    setSelectedTargetRole(roleId === 'orchestrator' ? 'all_redaksi' : roleId);
+    const inputEl = document.getElementById('orchestrator-command');
+    inputEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    inputEl?.focus();
+  };
+
+  const handleDiagnoseHandoff = async (handoff: EditorialHandoffReport) => {
+    const prompt = `Diagnosa kenapa "${handoff.chapterTitle}" mengalami status "${handoff.status}" pada estafet ${handoff.fromRole} -> ${handoff.toRole}${handoff.errorReason ? ` (${handoff.errorReason})` : ''}, dan berikan saran tindak lanjut terbaik.`;
+    setSelectedTargetRole('all_redaksi');
+    await handleSendChatInternal(prompt, 'all_redaksi');
+    const inputEl = document.getElementById('orchestrator-command');
+    inputEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
   const handleDirectExecuteInternal = async (
@@ -323,6 +384,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
     options?: {
       autoPilot?: boolean;
       includeLegacyBatch?: boolean;
+      legacyOutputMode?: 'new_post_from_archive' | 'update_legacy_post';
       targetChapterIds?: string[];
       scanMode?: 'auto_loop_100' | 'audit_below_100' | 'apply_suggestion';
     }
@@ -497,12 +559,13 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
           </div>
         </div>
 
-        {/* Fase F 5-Book · 45-Chapter Direct Visibility Strip */}
+        {/* Katalog Kurikulum 7-Book · 66-Chapter Direct Visibility Strip (incl. Buku 6 KKA & Buku 7 Dasar TJKT Fase E) */}
         <div className="rounded-lg border border-slate-800 bg-slate-950/75 p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold text-slate-200 flex items-center gap-1.5">
               <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
-              Status Kerangka Kurikulum Fase F (5 Buku · 45 Bab):{' '}
+              Status Katalog Buku Kurikulum ({TJKT_FASE_F_BOOKS.length} Buku ·{' '}
+              {TJKT_FASE_F_CATALOG.length} Bab):{' '}
               <span className="text-cyan-300 tabular-nums">
                 {faseFProgress.totalReady}/{faseFProgress.totalCatalog} siap
               </span>
@@ -511,7 +574,7 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
               Ketuk buku untuk menyiapkan perintah penyusunan bab
             </span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2 text-xs">
             {faseFProgress.books.map((b) => (
               <button
                 key={b.bookNumber}
@@ -519,12 +582,34 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
                 disabled={isRunning}
                 onClick={() =>
                   setCommandInput(
-                    `Buatkan semua bab yang belum dibuat di Buku ${b.bookNumber} Fase F melewati QC 5 Gerbang (wajib skor >= 95/100, SVG & 15 soal HOTS), lalu simpan ke Firebase Firestore.`
+                    b.bookNumber === 8
+                      ? 'Kerjakan seluruh 6 bab yang belum dibuat di Buku 8 (Buku KKA Fase F - Versi Umum SMA/MA/SMK/MAK) secara bertahap dengan Smart Key Pool dan Auto-Retry 4x melewati 5-Gate Pipeline (3–5 sub-bab, tabel, blok kode Python/SQL/IoT/AI <pre><code>, diagram SVG ber-viewBox, 15 soal PG HOTS + pembahasan, serta audit QA), lalu simpan otomatis ke Firebase Firestore.'
+                      : b.bookNumber === 7
+                      ? 'Kerjakan seluruh 7 bab yang belum dibuat di Buku 7 (Buku Dasar-Dasar TJKT Fase E - Kelas X Kurikulum Merdeka) secara bertahap dengan Smart Key Pool dan Auto-Retry 4x melewati 5-Gate Pipeline (3–5 sub-bab, tabel, blok CLI/SOP <pre><code>, diagram SVG ber-viewBox, 15 soal PG HOTS + pembahasan, serta audit QA), lalu simpan otomatis ke Firebase Firestore.'
+                      : b.bookNumber === 6
+                      ? 'Kerjakan seluruh 14 bab yang belum dibuat di Buku 6 (Buku KKA Fase F - TKJ: Koding dan Kecerdasan Artifisial) secara bertahap dengan Smart Key Pool dan Auto-Retry 4x melewati 5-Gate Pipeline (3–5 sub-bab, blok kode Python/SQL/CLI <pre><code>, diagram SVG ber-viewBox, 15 soal PG HOTS + pembahasan, serta audit QA), lalu simpan otomatis ke Firebase Firestore.'
+                      : `Buatkan semua bab yang belum dibuat di Buku ${b.bookNumber} Fase F melewati QC 5 Gerbang (wajib skor >= 95/100, SVG & 15 soal HOTS), lalu simpan ke Firebase Firestore.`
                   )
                 }
-                className="rounded-lg border border-slate-800 bg-slate-900/80 hover:border-cyan-700 hover:bg-slate-900 px-3 py-2 min-h-[48px] text-left transition-colors disabled:opacity-50"
+                className={`rounded-lg border px-3 py-2 min-h-[48px] text-left transition-colors disabled:opacity-50 ${
+                  b.bookNumber === 8
+                    ? 'border-violet-700/60 bg-violet-950/20 hover:border-violet-500 hover:bg-violet-950/35'
+                    : b.bookNumber === 7
+                    ? 'border-emerald-700/60 bg-emerald-950/20 hover:border-emerald-500 hover:bg-emerald-950/35'
+                    : b.bookNumber === 6
+                    ? 'border-amber-700/60 bg-amber-950/20 hover:border-amber-500 hover:bg-amber-950/35'
+                    : 'border-slate-800 bg-slate-900/80 hover:border-cyan-700 hover:bg-slate-900'
+                }`}
               >
-                <div className="font-bold text-slate-200">Buku {b.bookNumber}</div>
+                <div className="font-bold text-slate-200 truncate">
+                  {b.bookNumber === 8
+                    ? 'Buku 8 · KKA Umum'
+                    : b.bookNumber === 7
+                    ? 'Buku 7 · Dasar X'
+                    : b.bookNumber === 6
+                    ? 'Buku 6 · KKA TKJ'
+                    : `Buku ${b.bookNumber}`}
+                </div>
                 <div className="text-[11px] text-slate-400 tabular-nums">
                   {b.ready}/{b.total} bab {b.missing > 0 ? `(sisa ${b.missing})` : '✓'}
                 </div>
@@ -534,11 +619,20 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
         </div>
       </section>
 
-      {/* 1 & 2. Contextual Conversational Assistant + Automatic Intent Execution */}
+      {/* 0. Live 5-Division Task Progress Panel */}
+      <DivisionProgressPanel
+        divisions={divisionProgress}
+        isRunning={isRunning || isProcessingBatch}
+        onSelectDivisionChat={handleFocusDivisionChat}
+      />
+
+      {/* 1 & 2. Ruang Redaksi Multi-Agen + Diagnosa Masalah Terukur */}
       <AgentConversationPanel
         activePost={activePost}
         settings={settings}
         messages={conversationMessages}
+        selectedTargetRole={selectedTargetRole}
+        onSelectTargetRole={setSelectedTargetRole}
         inputValue={commandInput}
         onInputChange={setCommandInput}
         presets={PRESET_OPTIONS}
@@ -561,6 +655,14 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
         onRetryQueueRun={handleRetryQueueRun}
       />
 
+      {/* 2B. Inter-Division Handoff Feed (Structured Hand-Off Reports & Bounded Revision Cap) */}
+      <EditorialHandoffFeedPanel
+        handoffs={editorialHandoffs}
+        isBusy={isChatting || isRunning || isProcessingBatch}
+        onDiagnoseHandoff={handleDiagnoseHandoff}
+        onClearHandoffs={onClearHandoffs}
+      />
+
       {/* 3 & 4. Persistent Background Queue (Firestore + Server Heartbeat + Stale Recovery + Cron Guide) */}
       <AgentBackgroundQueuePanel
         jobs={queueJobs}
@@ -573,6 +675,9 @@ export const CmsOrchestratorTab: React.FC<CmsOrchestratorTabProps> = ({
         onResumeQueue={onResumeQueue}
         onProcessOneBatch={onProcessOneBatch}
         onEnqueueBelow100={onEnqueueBelow100}
+        onEnqueueKkaFaseF={onEnqueueKkaFaseF}
+        onEnqueueDasarTjktFaseE={onEnqueueDasarTjktFaseE}
+        onEnqueueKkaUmumFaseF={onEnqueueKkaUmumFaseF}
         onRefreshAndRecover={onRefreshAndRecoverQueue}
         onRemoveJob={onRemoveQueueJob}
         onClearDoneJobs={onClearDoneQueueJobs}

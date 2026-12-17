@@ -346,6 +346,8 @@
             "optimize_materi_seo",
             "bank_soal",
             "generate_fase_f",
+            "generate_kka",
+            "new_post_from_archive",
             "custom_command"
           ]
         },
@@ -461,6 +463,40 @@
         "totalCompletedCount": {
           "type": "number"
         },
+        "pacingMode": {
+          "type": "string",
+          "enum": ["normal", "dipercepat", "hati_hati", "jeda_sementara"]
+        },
+        "recommendedBatchSize": {
+          "type": "number"
+        },
+        "recommendedDelaySeconds": {
+          "type": "number"
+        },
+        "nextAllowedRunAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "pacingReason": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "pacingPriorityChapterId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "pacingPriorityDivision": {
+          "type": "string",
+          "enum": ["orchestrator", "materi_seo", "visual_svg", "qa_bank_soal", "qa_auditor"]
+        },
+        "pacingProviderUsed": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "pacingDecidedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -483,7 +519,7 @@
     },
     "AgentConversationMessage": {
       "title": "AgentConversationMessage",
-      "description": "Persistent contextual dialog message between the CMS owner and Kepala Agen AI CMS.",
+      "description": "Persistent contextual dialog message between the CMS owner and Ruang Redaksi Multi-Agen.",
       "type": "object",
       "properties": {
         "id": {
@@ -510,10 +546,24 @@
           "type": "string",
           "enum": ["chat_analysis", "execute_command", "queue_action", "system_summary"]
         },
+        "targetRole": {
+          "type": "string",
+          "enum": ["all_redaksi", "orchestrator", "materi_seo", "visual_svg", "qa_bank_soal", "qa_auditor"]
+        },
+        "speakerRole": {
+          "type": "string",
+          "enum": ["all_redaksi", "orchestrator", "materi_seo", "visual_svg", "qa_bank_soal", "qa_auditor"]
+        },
         "content": {
           "type": "string",
           "minLength": 1,
           "maxLength": 8000
+        },
+        "editorialReplies": {
+          "type": "array"
+        },
+        "diagnostic": {
+          "type": "object"
         },
         "quickActions": {
           "type": "array"
@@ -542,6 +592,123 @@
         "role",
         "intent",
         "content",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EditorialHandoff": {
+      "title": "EditorialHandoff",
+      "description": "Structured inter-division handoff report produced during multi-agent editorial workflow.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "fromRole": {
+          "type": "string",
+          "enum": ["orchestrator", "materi_seo", "visual_svg", "qa_bank_soal", "qa_auditor"]
+        },
+        "toRole": {
+          "type": "string",
+          "enum": ["orchestrator", "materi_seo", "visual_svg", "qa_bank_soal", "qa_auditor"]
+        },
+        "chapterId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "chapterTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["selesai", "revisi", "kendala_fallback", "perlu_tinjauan"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "errorReason": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "metrics": {
+          "type": "object"
+        },
+        "providerUsed": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "runId",
+        "fromRole",
+        "toRole",
+        "chapterTitle",
+        "status",
+        "summary",
+        "metrics",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DivisionProgress": {
+      "title": "DivisionProgress",
+      "description": "Compact per-owner progress snapshot for the 5 editorial divisions in Ruang Redaksi.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "divisions": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "divisions",
         "createdAt",
         "updatedAt"
       ]
@@ -574,7 +741,15 @@
     },
     "/agent_conversations/{messageId}": {
       "schema": { "$ref": "#/entities/AgentConversationMessage" },
-      "description": "Persistent conversational history between owner and Kepala Agen AI CMS."
+      "description": "Persistent conversational history between owner and Ruang Redaksi Multi-Agen."
+    },
+    "/editorial_handoffs/{handoffId}": {
+      "schema": { "$ref": "#/entities/EditorialHandoff" },
+      "description": "Structured inter-division handoff reports emitted across the 5 editorial roles."
+    },
+    "/division_progress/{progressId}": {
+      "schema": { "$ref": "#/entities/DivisionProgress" },
+      "description": "Per-owner live progress snapshot across all 5 editorial divisions."
     }
   }
 }
