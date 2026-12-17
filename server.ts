@@ -431,8 +431,40 @@ function markModelDailyExhausted(modelName: string, err: unknown) {
   });
 }
 
-async function callGeminiWithRetry<T>(fn: () => Promise<T>): Promise<T> {
-  const maxAttempts = 3;
+const modelHighDemandUntil = new Map<string, number>();
+
+function isHighDemandModelSpike(err: unknown): boolean {
+  const errorObj = (err && typeof err === 'object' ? err : {}) as {
+    status?: number;
+    statusCode?: number;
+    message?: string;
+  };
+  const status = Number(errorObj.status || errorObj.statusCode || 0);
+  const msg = String(errorObj.message || '');
+  return (
+    (status === 503 || /\b503\b|UNAVAILABLE/i.test(msg)) &&
+    /high demand|temporarily overloaded|overloaded|model is currently experiencing/i.test(msg)
+  );
+}
+
+function orderCandidatesByRecentHealth(candidates: string[]): string[] {
+  const now = Date.now();
+  const healthy: string[] = [];
+  const congested: string[] = [];
+  for (const modelName of candidates) {
+    const until = modelHighDemandUntil.get(modelName) || 0;
+    if (until > now) {
+      congested.push(modelName);
+    } else {
+      if (until > 0) modelHighDemandUntil.delete(modelName);
+      healthy.push(modelName);
+    }
+  }
+  return [...healthy, ...congested];
+}
+
+async function callGeminiWithRetry<T>(fn: () => Promise<T>, routeTag = 'api/gemini'): Promise<T> {
+  const maxAttempts = 2;
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -441,8 +473,10 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>): Promise<T> {
     } catch (err) {
       lastError = err;
       if (attempt < maxAttempts && isTransientGeminiError(err)) {
-        const backoffMs = 1100 * attempt + Math.floor(Math.random() * 450);
-        console.warn(`[api/svg-theory] Percobaan ke-${attempt} terkena kendala sementara, mencoba ulang dalam ${backoffMs}ms...`);
+        const backoffMs = 650 * attempt + Math.floor(Math.random() * 350);
+        console.info(
+          `[${routeTag}] Percobaan ke-${attempt} terkena kendala sementara, mencoba ulang dalam ${backoffMs}ms...`
+        );
         await sleep(backoffMs);
         continue;
       }
@@ -468,7 +502,7 @@ async function callGeminiWithModelFallback<T>(
   routeTag: string,
   invokeWithModel: (ai: GoogleGenAI, modelName: string) => Promise<T>
 ): Promise<{ result: T; modelUsed: string }> {
-  const candidates = [PRIMARY_TEXT_MODEL, FALLBACK_TEXT_MODEL];
+  const candidates = orderCandidatesByRecentHealth([PRIMARY_TEXT_MODEL, FALLBACK_TEXT_MODEL]);
   let lastError: unknown;
   let cooldownError: unknown;
 
@@ -481,21 +515,27 @@ async function callGeminiWithModelFallback<T>(
     try {
       const { result } = await sharedAiKeyPool.executeWithRotation({
         provider: 'gemini',
-        onFailover: (trace) => console.warn(`[${routeTag}:${modelName}] ${trace.message}`),
+        onFailover: (trace) => console.info(`[${routeTag}:${modelName}] ${trace.message}`),
         runner: ({ apiKey }) =>
-          callGeminiWithRetry(() => invokeWithModel(createGeminiClient(apiKey), modelName)),
+          callGeminiWithRetry(
+            () => invokeWithModel(createGeminiClient(apiKey), modelName),
+            `${routeTag}:${modelName}`
+          ),
       });
+      modelHighDemandUntil.delete(modelName);
       return { result, modelUsed: modelName };
     } catch (err) {
       lastError = err;
       if (isDailyQuotaExhausted(err)) {
         markModelDailyExhausted(modelName, err);
+      } else if (isHighDemandModelSpike(err)) {
+        modelHighDemandUntil.set(modelName, Date.now() + 25_000);
       }
       if (!isQuotaOrUnavailableError(err)) {
         throw err;
       }
-      console.warn(
-        `[${routeTag}] Model ${modelName} terkena batas kuota/kapasitas pada seluruh slot aktif, beralih ke model cadangan berikutnya...`
+      console.info(
+        `[${routeTag}] Model ${modelName} terkena batas kuota/kapasitas sementara, beralih ke model cadangan berikutnya...`
       );
     }
   }
@@ -526,7 +566,7 @@ function sendGeminiErrorResponse(res: express.Response, routeTag: string, err: u
       : errorObj.message || 'Terjadi kesalahan saat memanggil Gemini API.';
 
   if (err instanceof MalformedAiJsonError) {
-    console.warn(`[${routeTag}] Malformed AI JSON:`, err.message);
+    console.info(`[${routeTag}] Malformed AI JSON:`, err.message);
     res.status(502).json({ error: err.message });
     return;
   }
@@ -536,7 +576,7 @@ function sendGeminiErrorResponse(res: express.Response, routeTag: string, err: u
     status === 503 ||
     /quota|rate|resource_exhausted|UNAVAILABLE|high demand/i.test(rawMsg)
   ) {
-    console.warn(`[${routeTag}] Gemini quota/capacity (${status}):`, rawMsg.slice(0, 260));
+    console.info(`[${routeTag}] Gemini quota/capacity (${status}):`, rawMsg.slice(0, 260));
   } else {
     console.error(`[${routeTag}] Gemini error:`, status, rawMsg);
   }
@@ -1912,8 +1952,10 @@ async function startServer() {
     preferredModel: string,
     invokeWithModel: (ai: GoogleGenAI, modelName: string) => Promise<T>
   ): Promise<{ result: T; modelUsed: string }> {
-    const candidates = [preferredModel, PRIMARY_TEXT_MODEL, FALLBACK_TEXT_MODEL].filter(
-      (m, idx, arr) => arr.indexOf(m) === idx
+    const candidates = orderCandidatesByRecentHealth(
+      [preferredModel, PRIMARY_TEXT_MODEL, FALLBACK_TEXT_MODEL].filter(
+        (m, idx, arr) => arr.indexOf(m) === idx
+      )
     );
     let lastError: unknown;
     let cooldownError: unknown;
@@ -1926,22 +1968,30 @@ async function startServer() {
       try {
         const { result } = await sharedAiKeyPool.executeWithRotation({
           provider: 'gemini',
-          onFailover: (trace) => console.warn(`[${routeTag}:${modelName}] ${trace.message}`),
+          onFailover: (trace) => console.info(`[${routeTag}:${modelName}] ${trace.message}`),
           runner: ({ apiKey }) =>
-            callGeminiWithRetry(() => invokeWithModel(createGeminiClient(apiKey), modelName)),
+            callGeminiWithRetry(
+              () => invokeWithModel(createGeminiClient(apiKey), modelName),
+              `${routeTag}:${modelName}`
+            ),
         });
+        modelHighDemandUntil.delete(modelName);
         return { result, modelUsed: modelName };
       } catch (err) {
         lastError = err;
         if (isDailyQuotaExhausted(err)) {
           markModelDailyExhausted(modelName, err);
+        } else if (isHighDemandModelSpike(err)) {
+          modelHighDemandUntil.set(modelName, Date.now() + 25_000);
         }
         const msg = String((err as { message?: string })?.message || '');
         const status = Number((err as { status?: number })?.status || 0);
         if (!isQuotaOrUnavailableError(err) && status !== 404 && !/not found/i.test(msg)) {
           throw err;
         }
-        console.warn(`[${routeTag}] Model ${modelName} tidak tersedia / kuota penuh pada seluruh slot aktif, mencoba fallback berikutnya...`);
+        console.info(
+          `[${routeTag}] Model ${modelName} tidak tersedia / lonjakan kapasitas sementara, mencoba fallback berikutnya...`
+        );
       }
     }
     if (lastError !== undefined) {
@@ -2061,80 +2111,123 @@ async function startServer() {
             })),
           };
 
-      const { result: parsedAudit, modelUsed } = await callCmsModelWithPreferredFallback(
-        'api/cms/audit-qa',
-        PRIMARY_TEXT_MODEL,
-        async (ai, modelName) => {
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents:
-              `Lakukan audit editorial komprehensif sebagai Senior Pro Blogger, SEO Editor, dan Visual & Curriculum Auditor untuk blog edukasi kejuruan SMK (TJKT / TKJ / Koding & KA, standar simonmurd.com).\n` +
-              `Periksa: (1) keterbacaan & struktur heading H2/H3, paragraf pendek, poin/tabel ringkas, judul SEO, meta description, label; ` +
-              `(2) kualitas media & gambar (potensi buram/low-res, alt kosong, ukuran >800px, bagian teknis Topologi/VLAN/K3LH/Alur yang butuh SVG/diagram dengan label [PERLU UPGRADE GAMBAR] / [PERLU KOMPRESI/RESIZE]); ` +
-              `(3) keakuratan teknis materi TJKT/KKA, kelengkapan rubrik (termasuk Contoh Kasus & Penyelesaian), dan kesesuaian soal evaluasi & kunci jawaban.\n\n` +
-              JSON.stringify(auditSubject),
-            config: {
-              ...buildCmsThinkingAndTokenConfig(modelName, 4096),
-              systemInstruction:
-                'Anda adalah Senior Pro Blogger, SEO Editor, dan Visual & Curriculum Auditor khusus blog edukasi kejuruan TJKT/TKJ/Koding & KA (simonmurd.com). Berikan audit terstruktur, jujur, tajam, dan siap ditindaklanjuti dalam JSON sesuai skema. Kelompokkan tiap temuan ke category: visual, seo_structure, atau curriculum_quiz; dan tentukan quick_target: visuals (jika perbaikan gambar/SVG/kompresi) atau editor (jika perbaikan teks/heading/SEO/soal). Jangan mengarang URL baru.',
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  overallSummary: {
-                    type: Type.STRING,
-                    description: 'Ringkasan editorial kelayakan tayang, kekuatan artikel, dan prioritas perbaikan dalam 2-3 kalimat Bahasa Indonesia.',
-                  },
-                  scoreAdjustment: {
-                    type: Type.NUMBER,
-                    description: 'Penyesuaian skor (-10 sampai +10) terhadap skor dasar kelayakan publikasi.',
-                  },
-                  missingDiagramSuggestions: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                    description: 'Daftar sub-bagian teknis (mis. Topologi, VLAN, K3LH, Alur Kerja) yang butuh diagram SVG atau ilustrasi tambahan.',
-                  },
-                  findings: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        severity: { type: Type.STRING, description: 'critical, warning, atau info' },
-                        category: { type: Type.STRING, description: 'visual, seo_structure, atau curriculum_quiz' },
-                        section: { type: Type.STRING, description: 'Misal: Sub-Bab B, Media Artikel, Metadata SEO, Ulangan Akhir' },
-                        message: { type: Type.STRING, description: 'Masalah spesifik yang ditemukan (sertakan [PERLU UPGRADE GAMBAR] atau [PERLU KOMPRESI/RESIZE] bila terkait gambar).' },
-                        suggested_fix: { type: Type.STRING, description: 'Saran perbaikan konkret untuk Editor Terstruktur atau Studio Visual.' },
-                        quick_target: { type: Type.STRING, description: 'visuals atau editor' },
+      type ParsedAuditPayload = {
+        overallSummary?: string;
+        scoreAdjustment?: number;
+        missingDiagramSuggestions?: string[];
+        findings?: Array<{
+          severity?: string;
+          category?: string;
+          section?: string;
+          message?: string;
+          suggested_fix?: string;
+          quick_target?: string;
+        }>;
+      };
+
+      const auditUserPrompt =
+        `Lakukan audit editorial komprehensif sebagai Senior Pro Blogger, SEO Editor, dan Visual & Curriculum Auditor untuk blog edukasi kejuruan SMK (TJKT / TKJ / Koding & KA, standar simonmurd.com).\n` +
+        `Periksa: (1) keterbacaan & struktur heading H2/H3, paragraf pendek, poin/tabel ringkas, judul SEO, meta description, label; ` +
+        `(2) kualitas media & gambar (potensi buram/low-res, alt kosong, ukuran >800px, bagian teknis Topologi/VLAN/K3LH/Alur yang butuh SVG/diagram dengan label [PERLU UPGRADE GAMBAR] / [PERLU KOMPRESI/RESIZE]); ` +
+        `(3) keakuratan teknis materi TJKT/KKA, kelengkapan rubrik (termasuk Contoh Kasus & Penyelesaian), dan kesesuaian soal evaluasi & kunci jawaban.\n\n` +
+        JSON.stringify(auditSubject);
+
+      const auditSystemInstruction =
+        'Anda adalah Senior Pro Blogger, SEO Editor, dan Visual & Curriculum Auditor khusus blog edukasi kejuruan TJKT/TKJ/Koding & KA (simonmurd.com). Berikan audit terstruktur, jujur, tajam, dan siap ditindaklanjuti dalam JSON sesuai skema. Kelompokkan tiap temuan ke category: visual, seo_structure, atau curriculum_quiz; dan tentukan quick_target: visuals (jika perbaikan gambar/SVG/kompresi) atau editor (jika perbaikan teks/heading/SEO/soal). Jangan mengarang URL baru.';
+
+      let parsedAudit: ParsedAuditPayload;
+      let modelUsed: string;
+
+      try {
+        const geminiAuditRes = await callCmsModelWithPreferredFallback(
+          'api/cms/audit-qa',
+          PRIMARY_TEXT_MODEL,
+          async (ai, modelName) => {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: auditUserPrompt,
+              config: {
+                ...buildCmsThinkingAndTokenConfig(modelName, 4096),
+                systemInstruction: auditSystemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    overallSummary: {
+                      type: Type.STRING,
+                      description: 'Ringkasan editorial kelayakan tayang, kekuatan artikel, dan prioritas perbaikan dalam 2-3 kalimat Bahasa Indonesia.',
+                    },
+                    scoreAdjustment: {
+                      type: Type.NUMBER,
+                      description: 'Penyesuaian skor (-10 sampai +10) terhadap skor dasar kelayakan publikasi.',
+                    },
+                    missingDiagramSuggestions: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: 'Daftar sub-bagian teknis (mis. Topologi, VLAN, K3LH, Alur Kerja) yang butuh diagram SVG atau ilustrasi tambahan.',
+                    },
+                    findings: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          severity: { type: Type.STRING, description: 'critical, warning, atau info' },
+                          category: { type: Type.STRING, description: 'visual, seo_structure, atau curriculum_quiz' },
+                          section: { type: Type.STRING, description: 'Misal: Sub-Bab B, Media Artikel, Metadata SEO, Ulangan Akhir' },
+                          message: { type: Type.STRING, description: 'Masalah spesifik yang ditemukan (sertakan [PERLU UPGRADE GAMBAR] atau [PERLU KOMPRESI/RESIZE] bila terkait gambar).' },
+                          suggested_fix: { type: Type.STRING, description: 'Saran perbaikan konkret untuk Editor Terstruktur atau Studio Visual.' },
+                          quick_target: { type: Type.STRING, description: 'visuals atau editor' },
+                        },
+                        required: ['severity', 'category', 'section', 'message', 'suggested_fix', 'quick_target'],
                       },
-                      required: ['severity', 'category', 'section', 'message', 'suggested_fix', 'quick_target'],
                     },
                   },
+                  required: ['overallSummary', 'findings'],
                 },
-                required: ['overallSummary', 'findings'],
               },
-            },
-          });
+            });
 
-          const raw = assertValidFinishAndText(
-            response,
-            'AI tidak mengembalikan hasil audit. Silakan ulangi.',
-            'Hasil audit terlalu panjang sehingga terpotong.'
-          );
-          return parseStructuredJsonObject<{
-            overallSummary?: string;
-            scoreAdjustment?: number;
-            missingDiagramSuggestions?: string[];
-            findings?: Array<{
-              severity?: string;
-              category?: string;
-              section?: string;
-              message?: string;
-              suggested_fix?: string;
-              quick_target?: string;
-            }>;
-          }>(raw, 'Format JSON hasil Audit QA tidak valid.');
+            const raw = assertValidFinishAndText(
+              response,
+              'AI tidak mengembalikan hasil audit. Silakan ulangi.',
+              'Hasil audit terlalu panjang sehingga terpotong.'
+            );
+            return parseStructuredJsonObject<ParsedAuditPayload>(
+              raw,
+              'Format JSON hasil Audit QA tidak valid.'
+            );
+          }
+        );
+        parsedAudit = geminiAuditRes.result;
+        modelUsed = geminiAuditRes.modelUsed;
+      } catch (geminiErr: unknown) {
+        if (!isQuotaOrUnavailableError(geminiErr) || !sharedAiKeyPool.hasConfiguredNonGeminiSlot()) {
+          throw geminiErr;
         }
-      );
+        console.info(
+          '[api/cms/audit-qa] Seluruh model Gemini sedang lonjakan kapasitas/kuota -> Auto-failover ke pool provider non-Gemini...'
+        );
+        const smartRes = await sharedAiKeyPool.executeWithSmartRetry<ParsedAuditPayload>({
+          preferredProvider: 'auto',
+          allowCrossProviderFailover: true,
+          excludeEngines: new Set(['gemini']),
+          maxAttempts: 3,
+          jsonMode: true,
+          maxTokens: 4096,
+          systemPrompt:
+            `${auditSystemInstruction}\n\n` +
+            'Kembalikan HANYA JSON object valid tanpa markdown dengan struktur: {"overallSummary": string, "scoreAdjustment": number (-10..10), "missingDiagramSuggestions": string[], "findings": [{"severity": "critical"|"warning"|"info", "category": "visual"|"seo_structure"|"curriculum_quiz", "section": string, "message": string, "suggested_fix": string, "quick_target": "visuals"|"editor"}]}.',
+          userPrompt: auditUserPrompt,
+          parseAndValidate: (rawText) =>
+            parseStructuredJsonObject<ParsedAuditPayload>(
+              rawText,
+              'Format JSON hasil Audit QA tidak valid.'
+            ),
+          onFailover: (trace) => console.info(`[api/cms/audit-qa:cross-provider] ${trace.message}`),
+        });
+        parsedAudit = smartRes.data;
+        modelUsed = `${smartRes.engine}:${smartRes.model}`;
+      }
 
       let aiNotes: ErlanggaAuditNote[] = [];
       let overallSummary = 'Audit Senior Pro Blogger, SEO, Visual & Kurikulum selesai dijalankan.';
@@ -3064,7 +3157,7 @@ async function startServer() {
     try {
       const { result: response } = await sharedAiKeyPool.executeWithRotation({
         provider: 'gemini',
-        onFailover: (trace) => console.warn(`[api/cms/generate-raster-image] ${trace.message}`),
+        onFailover: (trace) => console.info(`[api/cms/generate-raster-image] ${trace.message}`),
         runner: ({ apiKey }) =>
           createGeminiClient(apiKey).models.generateContent({
             model: 'gemini-3.1-flash-lite-image',
@@ -3713,7 +3806,7 @@ async function startServer() {
           }
           const quizMsg =
             quizErr instanceof Error ? quizErr.message : 'Batas kuota AI tercapai.';
-          console.warn(
+          console.info(
             `[api/cms/optimize-to-100:soal] Pembaruan Bank Soal dilewati agar perbaikan materi/SEO tetap tersimpan:`,
             quizMsg
           );
@@ -3797,8 +3890,8 @@ async function startServer() {
           scopeSvgDefsIds,
         })
         .catch((err) => {
-          console.warn(
-            '[adaptive-scheduler] Putaran latar belakang gagal:',
+          console.info(
+            '[adaptive-scheduler] Putaran latar belakang tertunda:',
             err instanceof Error ? err.message : String(err)
           );
         });

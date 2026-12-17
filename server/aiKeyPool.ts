@@ -515,10 +515,31 @@ export class AiKeyPoolManager {
     this.slotStates.set(slotId, state);
   }
 
+  public hasConfiguredNonGeminiSlot(disabledSlots: Set<string> = new Set()): boolean {
+    const now = Date.now();
+    return KEY_SLOT_DEFINITIONS.some((def) => {
+      if (disabledSlots.has(def.slotId)) return false;
+      const secret = this.resolveSecret(def);
+      if (!secret) return false;
+      const eng = this.getEffectiveEngine(def);
+      if (eng === 'gemini') return false;
+      const st = this.slotStates.get(def.slotId);
+      if (st?.statusOverride === 'invalid') return false;
+      if (st?.cooldownUntil && st.cooldownUntil > now) return false;
+      return true;
+    });
+  }
+
   public markSlotFailure(slotId: ApiKeySlotId, status: number, message: string) {
     const state = this.slotStates.get(slotId) || { usageCount: 0 };
     state.lastCheckedAt = new Date().toISOString();
     state.lastError = message.slice(0, 220);
+
+    // Model-wide 503 high-demand spikes are temporary upstream capacity issues, not broken keys
+    if (isModelWideHighDemandError(status, message)) {
+      this.slotStates.set(slotId, state);
+      return;
+    }
 
     if (
       status === 401 ||
@@ -632,6 +653,7 @@ export class AiKeyPoolManager {
     const candidates = readySlots.length > 0 ? readySlots : ordered;
     const traces: PoolAttemptTrace[] = [];
     let lastError: unknown;
+    let consecutiveModelOverloadCount = 0;
 
     for (let i = 0; i < candidates.length; i++) {
       const def = candidates[i];
@@ -659,6 +681,7 @@ export class AiKeyPoolManager {
         };
         const status = Number(errObj.status || errObj.statusCode || 500);
         const msg = errObj.message || 'Gagal memanggil API provider.';
+        const isModelOverload = isModelWideHighDemandError(status, msg);
 
         const isFailoverWorthy =
           status === 429 ||
@@ -669,19 +692,28 @@ export class AiKeyPoolManager {
           status === 502 ||
           status === 503 ||
           status === 504 ||
-          /quota|rate|resource_exhausted|insufficient_quota|unauthorized|invalid.*key|api_key_invalid|overload|timeout|fetch failed/i.test(
+          /quota|rate|resource_exhausted|insufficient_quota|unauthorized|invalid.*key|api_key_invalid|overload|high demand|timeout|fetch failed/i.test(
             msg
           );
 
         if (isFailoverWorthy) {
           this.markSlotFailure(def.slotId, status, msg);
-          const hasNext = i < candidates.length - 1;
+          if (isModelOverload) {
+            consecutiveModelOverloadCount += 1;
+          } else {
+            consecutiveModelOverloadCount = 0;
+          }
+          // Model-wide 503 high demand affects all keys for the same model; bail out after 2 keys so caller can immediately switch models/providers
+          const shouldShortCircuitOverload = isModelOverload && consecutiveModelOverloadCount >= 2;
+          const hasNext = i < candidates.length - 1 && !shouldShortCircuitOverload;
           const trace: PoolAttemptTrace = {
             provider,
             slotId: def.slotId,
             outcome: hasNext ? 'failover' : 'error',
             message: hasNext
               ? `${def.slotId} terkendala (${status}): ${msg.slice(0, 120)} -> Auto-failover ke slot berikutnya.`
+              : shouldShortCircuitOverload
+              ? `${def.slotId} terkendala lonjakan trafik model (503 high demand) pada 2 slot berturut-turut -> Beralih ke model/provider cadangan.`
               : `${def.slotId} gagal (${status}): ${msg.slice(0, 140)}`,
           };
           traces.push(trace);
@@ -1408,8 +1440,22 @@ export async function callEnginePromptRaw(params: {
         });
       } catch (err: unknown) {
         lastErr = err;
-        const status = Number((err as { status?: number })?.status || 0);
-        if (status === 429 || status === 503 || status === 404 || status === 502) continue;
+        const errObj = (err && typeof err === 'object' ? err : {}) as {
+          status?: number;
+          statusCode?: number;
+          message?: string;
+        };
+        const status = Number(errObj.status || errObj.statusCode || 0);
+        const msg = String(errObj.message || '');
+        if (
+          status === 429 ||
+          status === 503 ||
+          status === 404 ||
+          status === 502 ||
+          /\b(?:429|503|502)\b|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|not found/i.test(msg)
+        ) {
+          continue;
+        }
         throw err;
       }
     }
@@ -1882,4 +1928,12 @@ export async function callGeminiTextRaw(params: {
     });
   }
   return { text, model };
+}
+
+export function isModelWideHighDemandError(status: number, message: string): boolean {
+  const is503 = status === 503 || /\b503\b|UNAVAILABLE/i.test(message);
+  if (!is503) return false;
+  return /high demand|temporarily overloaded|overloaded|model is currently experiencing/i.test(
+    message
+  );
 }

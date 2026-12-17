@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AiKeyPoolManager, ProviderApiError, inferEngineFromKeyPrefix } from './aiKeyPool.ts';
+import {
+  AiKeyPoolManager,
+  ProviderApiError,
+  inferEngineFromKeyPrefix,
+  isModelWideHighDemandError,
+} from './aiKeyPool.ts';
 import { buildFaseFCatalogPlan } from './agentOrchestrator.ts';
 import { TJKT_FASE_F_CATALOG, buildStarterPostFromCatalogItem } from '../src/data/tjktFaseFCatalog.ts';
 
@@ -275,4 +280,62 @@ test('AiKeyPoolManager smart-skips 402 no-credits, 404 missing-model, and enters
   const recovered = pool.getStatusSnapshot();
   assert.equal(recovered.find((s) => s.slotId === 'OPENAI_KEY_5')?.attendanceStatus, 'hadir');
 });
+
+test('AiKeyPoolManager short-circuits model-wide 503 high demand after 2 slots without marking keys offline and detects non-Gemini fallback slots', async () => {
+  assert.equal(
+    isModelWideHighDemandError(
+      503,
+      '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary."}}'
+    ),
+    true
+  );
+  assert.equal(isModelWideHighDemandError(429, 'RESOURCE_EXHAUSTED'), false);
+  assert.equal(isModelWideHighDemandError(401, 'Invalid API key'), false);
+
+  const geminiOnlyPool = new AiKeyPoolManager({
+    GEMINI_KEY_1: 'AIzaGeminiHighDemandSlot111111',
+    GEMINI_KEY_2: 'AIzaGeminiHighDemandSlot222222',
+    GEMINI_KEY_3: 'AIzaGeminiHighDemandSlot333333',
+    GEMINI_KEY_4: 'AIzaGeminiHighDemandSlot444444',
+  });
+  assert.equal(geminiOnlyPool.hasConfiguredNonGeminiSlot(), false);
+
+  const attemptedSlots: string[] = [];
+  await assert.rejects(
+    () =>
+      geminiOnlyPool.executeWithRotation({
+        provider: 'gemini',
+        runner: async ({ slotId }) => {
+          attemptedSlots.push(slotId);
+          throw new ProviderApiError({
+            provider: 'gemini',
+            slotId,
+            status: 503,
+            message:
+              '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary."}}',
+            retryable: true,
+          });
+        },
+      }),
+    /high demand/i
+  );
+
+  // Should stop after 2 slots rather than hammering all 4 keys on the same overloaded model
+  assert.equal(attemptedSlots.length, 2);
+
+  // Keys must remain healthy ('configured' / 'hadir'), not marked invalid or quota_limited
+  const snap = geminiOnlyPool.getStatusSnapshot();
+  for (const id of ['GEMINI_KEY_1', 'GEMINI_KEY_2', 'GEMINI_KEY_3', 'GEMINI_KEY_4']) {
+    const slot = snap.find((s) => s.slotId === id);
+    assert.equal(slot?.status, 'configured');
+    assert.equal(slot?.attendanceStatus, 'hadir');
+  }
+
+  const mixedPool = new AiKeyPoolManager({
+    GEMINI_KEY_1: 'AIzaGeminiMixedSlot11111111111',
+    OPENAI_KEY_1: 'gsk_GroqFallbackSlot1111111111',
+  });
+  assert.equal(mixedPool.hasConfiguredNonGeminiSlot(), true);
+});
+
 
